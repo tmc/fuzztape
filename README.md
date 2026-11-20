@@ -129,6 +129,11 @@ Each addresses one way a stateful test can pass while testing nothing.
 - [`corpus`](corpus) — seed loading, and an audit naming the saved
   inputs that no longer decode to a distinct op sequence.
 - [`crashfs`](crashfs) — a writable file system for testing crash recovery.
+- [`exp`](exp) — experimental packages that may change or disappear.
+  [`prop`](exp/prop) checks single-input properties. [`gen`](exp/gen) and
+  [`regexgen`](exp/regexgen) generate values. [`steer`](exp/steer) proposes
+  inputs during a search. [`extcoverage`](exp/extcoverage) and
+  [`covgen`](exp/cmd/covgen) feed foreign coverage to Go fuzzing.
 - [`faults`](faults) — tape-driven fault injection: one-shot read and
   write errors, a read cut after a chosen number of bytes, dropped and
   partial writes, and sleeps that advance virtual time, on an
