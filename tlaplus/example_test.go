@@ -3,6 +3,7 @@ package tlaplus_test
 import (
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/tmc/fuzztape/tlaplus"
 )
@@ -72,4 +73,26 @@ func ExampleSpec_With() {
 	// Output:
 	// <nil>
 	// step 2: Acquire(c2): Lock.tla:7:32: holder = Free is false: c1 # Free
+}
+
+// Assert checks a state predicate in every state the trace may be in,
+// observed variables and ghost ones alike.
+func ExampleTrace_Assert() {
+	spec, err := tlaplus.Parse("Counter.tla", []byte(strings.Replace(counter, "====", "FlushedBehind == flushed <= n\nNoneFlushed == flushed = 0\n====", 1)))
+	if err != nil {
+		log.Fatal(err)
+	}
+	tr, err := spec.Start("Init", tlaplus.State{"n": 0})
+	if err != nil {
+		log.Fatal(err)
+	}
+	tr.Step(tlaplus.State{"n": 1}, "Incr")
+	tr.Step(tlaplus.State{"n": 1}, "Flush")
+	fmt.Println(tr.Assert("FlushedBehind"))
+	fmt.Println(tr.Assert("NoneFlushed"))
+	// Output:
+	// <nil>
+	// step 2: invariant NoneFlushed is false in state
+	// 	n = 1
+	// 	flushed = 1
 }

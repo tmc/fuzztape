@@ -250,6 +250,55 @@ func (t *Trace) Step(obs State, action string, args ...any) error {
 	return nil
 }
 
+// An InvariantError reports a state the trace may be in that violates
+// an invariant.
+type InvariantError struct {
+	Step      int    // number of the last observation; 0 is the initial state
+	Invariant string // the operator that was false
+	State     string // the violating state, as var = value lines
+}
+
+func (e *InvariantError) Error() string {
+	return fmt.Sprintf("step %d: invariant %s is false in state\n%s", e.Step, e.Invariant, e.State)
+}
+
+// Assert reports an error unless the operator named inv, a state
+// predicate taking no arguments, holds in every state the trace may be
+// in. The error is an *InvariantError naming one that violates it.
+//
+// The states a trace may be in are those of the specification
+// consistent with what was observed, so a violation is one the
+// specification itself allows along the observed execution: it is the
+// specification, or inv, that is wrong, not necessarily the system. To
+// require instead that some state consistent with the observations
+// satisfies inv, step through an action that asserts inv and leaves
+// every variable unchanged, which removes the states that violate it.
+func (t *Trace) Assert(inv string) (err error) {
+	s := t.spec
+	d, err := s.action(inv, 0)
+	if err != nil {
+		return err
+	}
+	defer catch(&err)
+	for _, cur := range t.frontier {
+		depth := 0
+		c := &ctx{cur: cur, fail: &failure{}, depth: &depth}
+		v := s.callDef(d.p, d, nil, c)
+		ok, isBool := v.(bool)
+		if !isBool {
+			s.errorf(d.p, "invariant %s is %s %s, not a boolean", inv, kindName(v), format(v))
+		}
+		if !ok {
+			var b strings.Builder
+			for i, name := range s.vars {
+				fmt.Fprintf(&b, "\t%s = %s\n", name, format(cur[i]))
+			}
+			return &InvariantError{Step: t.step, Invariant: inv, State: strings.TrimSuffix(b.String(), "\n")}
+		}
+	}
+	return nil
+}
+
 // action returns the operator named name, which must take n arguments.
 func (s *Spec) action(name string, n int) (*opDef, error) {
 	d, ok := s.defs[name]
