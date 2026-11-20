@@ -40,6 +40,7 @@
 package history
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,15 +72,11 @@ type endLine struct {
 	Ops   map[string]int `json:"ops"`
 }
 
-// line is either shape, as Read decodes it.
-type line struct {
-	Kind    string         `json:"kind"`
-	Seq     int            `json:"seq"`
-	Op      string         `json:"op"`
-	Args    string         `json:"args"`
-	Outcome string         `json:"outcome"`
-	Count   int            `json:"count"`
-	Ops     map[string]int `json:"ops"`
+// strict decodes raw into v, refusing fields v does not have.
+func strict(raw json.RawMessage, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
 }
 
 var outcomes = map[fuzztape.Outcome]string{
@@ -117,35 +114,50 @@ func Write(w io.Writer, r fuzztape.Result) error {
 // its count and per-op counts match the events before it.
 func Read(r io.Reader) ([]Event, error) {
 	dec := json.NewDecoder(r)
-	dec.DisallowUnknownFields()
 	var events []Event
 	ops := make(map[string]int)
 	for n := 1; ; n++ {
-		var l line
-		if err := dec.Decode(&l); err != nil {
+		// Each kind is decoded into its own shape, so a field of the
+		// other kind, an event's "count" say, is refused as unknown.
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
 			if errors.Is(err, io.EOF) {
 				return nil, fmt.Errorf("history: missing end marker after %d events", len(events))
 			}
 			return nil, fmt.Errorf("history: line %d: %w", n, err)
 		}
+		var l struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal(raw, &l); err != nil {
+			return nil, fmt.Errorf("history: line %d: %w", n, err)
+		}
 		switch l.Kind {
 		case "event":
-			if want := len(events) + 1; l.Seq != want {
-				return nil, fmt.Errorf("history: line %d: seq %d, want %d", n, l.Seq, want)
+			var e eventLine
+			if err := strict(raw, &e); err != nil {
+				return nil, fmt.Errorf("history: line %d: %w", n, err)
 			}
-			switch l.Outcome {
+			if want := len(events) + 1; e.Seq != want {
+				return nil, fmt.Errorf("history: line %d: seq %d, want %d", n, e.Seq, want)
+			}
+			switch e.Outcome {
 			case "applied", "rejected", "failed":
 			default:
-				return nil, fmt.Errorf("history: line %d: unknown outcome %q", n, l.Outcome)
+				return nil, fmt.Errorf("history: line %d: unknown outcome %q", n, e.Outcome)
 			}
-			events = append(events, Event{Seq: l.Seq, Op: l.Op, Args: l.Args, Outcome: l.Outcome})
-			ops[l.Op]++
+			events = append(events, e.Event)
+			ops[e.Op]++
 		case "end":
-			if l.Count != len(events) {
-				return nil, fmt.Errorf("history: line %d: end marker declares %d events, read %d", n, l.Count, len(events))
+			var e endLine
+			if err := strict(raw, &e); err != nil {
+				return nil, fmt.Errorf("history: line %d: %w", n, err)
 			}
-			if !maps.Equal(l.Ops, ops) {
-				return nil, fmt.Errorf("history: line %d: end marker declares op counts %v, read %v", n, l.Ops, ops)
+			if e.Count != len(events) {
+				return nil, fmt.Errorf("history: line %d: end marker declares %d events, read %d", n, e.Count, len(events))
+			}
+			if !maps.Equal(e.Ops, ops) {
+				return nil, fmt.Errorf("history: line %d: end marker declares op counts %v, read %v", n, e.Ops, ops)
 			}
 			// Anything decodable, or anything that fails to decode, is
 			// data after the marker; any other error is the reader's.

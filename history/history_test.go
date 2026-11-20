@@ -122,6 +122,14 @@ func TestReadRejectsDamage(t *testing.T) {
 			l[0] = strings.Replace(l[0], `"seq"`, `"when":1,"seq"`, 1)
 			return l
 		}, "unknown field"},
+		{"end field on an event", func(l []string) []string {
+			l[0] = strings.Replace(l[0], `"seq"`, `"count":1,"seq"`, 1)
+			return l
+		}, `unknown field "count"`},
+		{"event field on the end marker", func(l []string) []string {
+			l[n-1] = strings.Replace(l[n-1], `"count"`, `"op":"push","count"`, 1)
+			return l
+		}, `unknown field "op"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
