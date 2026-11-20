@@ -79,6 +79,54 @@ func (t *Tape) Len() int {
 	return len(t.data)
 }
 
+// Remaining returns the unread part of the input, for a consumer that
+// decodes bytes itself: a subprocess, a C library, a kernel emulator.
+// The slice aliases the input and must not be modified. Report what
+// the consumer used with [Tape.Advance].
+func (t *Tape) Remaining() []byte {
+	return t.data[t.pos:]
+}
+
+// Advance consumes the next n bytes as though they had been read from
+// the tape, so a consumer handed [Tape.Remaining] leaves the tape where
+// its own reads would have and the choice shrinker can see and shrink
+// the bytes it used. It panics if n is negative.
+//
+// Overrun rule: advancing past the end (n > len(t.Remaining())) consumes
+// what is left and marks the tape as having overrun, as if the consumer
+// had read at least one zero byte past the end. A consumer whose own
+// byte counter caps at len(t.Remaining()) signals overrun by passing
+// len(t.Remaining())+1 (or used+1 when used == len(t.Remaining())).
+//
+// The consumer must read its bytes front to back, as the tape does,
+// for shrinking to work: then deleting or lowering bytes in the logged
+// slice simplifies what it decodes.
+func (t *Tape) Advance(n int) {
+	if n < 0 {
+		panic("fuzztape: Advance called with n < 0")
+	}
+	if n == 0 {
+		return
+	}
+	if t.log == nil {
+		if n > len(t.data)-t.pos {
+			t.pos = len(t.data)
+			t.over = true
+			return
+		}
+		t.pos += n
+		return
+	}
+	off, was := t.begin()
+	if n > len(t.data)-t.pos {
+		t.pos = len(t.data)
+		t.over = true
+	} else {
+		t.pos += n
+	}
+	t.end(off, was, rawBytesChoice, uint64(n), uint64(t.pos-off))
+}
+
 // Byte returns the next byte, or 0 when the input is exhausted.
 func (t *Tape) Byte() byte {
 	if t.log == nil {

@@ -37,7 +37,8 @@ func Run[S any](t *testing.T, m fuzztape.Machine[S], iters int, propose Propose)
 
 // Draw describes a single tape read.
 type Draw struct {
-	// Kind names the read, one of "byte", "bool", "intN", "uint64" or "bytes".
+	// Kind names the read, one of "byte", "bool", "intN", "uint64", "bytes" or "advance".
+	// An "advance" read cannot be patched.
 	Kind string
 
 	// Bound is n for "intN", max for "bytes", and zero otherwise.

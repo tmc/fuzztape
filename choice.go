@@ -17,19 +17,21 @@ import (
 type choiceKind uint8
 
 const (
-	byteChoice   choiceKind = iota // Tape.Byte: one byte
-	boolChoice                     // Tape.Bool: one byte, low bit
-	intNChoice                     // Tape.IntN: a selector byte, then 8 bytes if it is 4 or more
-	uint64Choice                   // Tape.Uint64: 8 bytes, little-endian
-	bytesChoice                    // Tape.Bytes: an IntN length, then that many bytes
+	byteChoice     choiceKind = iota // Tape.Byte: one byte
+	boolChoice                       // Tape.Bool: one byte, low bit
+	intNChoice                       // Tape.IntN: a selector byte, then 8 bytes if it is 4 or more
+	uint64Choice                     // Tape.Uint64: 8 bytes, little-endian
+	bytesChoice                      // Tape.Bytes: an IntN length, then that many bytes
+	rawBytesChoice                   // Tape.Advance: raw bytes consumed from Remaining
 )
 
 var choiceKindNames = [...]string{
-	byteChoice:   "byte",
-	boolChoice:   "bool",
-	intNChoice:   "intN",
-	uint64Choice: "uint64",
-	bytesChoice:  "bytes",
+	byteChoice:     "byte",
+	boolChoice:     "bool",
+	intNChoice:     "intN",
+	uint64Choice:   "uint64",
+	bytesChoice:    "bytes",
+	rawBytesChoice: "advance",
 }
 
 func (k choiceKind) String() string {
@@ -327,6 +329,11 @@ func encodeChoice(c choice, v uint64) ([]byte, bool) {
 			return nil, false
 		}
 		return append(enc, make([]byte, v)...), true
+	case rawBytesChoice:
+		if v > uint64(c.n) {
+			return nil, false
+		}
+		return make([]byte, v), true
 	}
 	return nil, false
 }
@@ -424,6 +431,8 @@ func formatChoice(data []byte, c choice) string {
 	case bytesChoice:
 		content := New(data[c.off : c.off+c.n]).Bytes(int(c.bound))
 		return fmt.Sprintf("bytes(max %d) = %q", c.bound, content)
+	case rawBytesChoice:
+		return fmt.Sprintf("advance(%d) = %q", c.value, data[c.off:c.off+c.n])
 	}
 	return fmt.Sprintf("%v = %d", c.kind, c.value)
 }

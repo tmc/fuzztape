@@ -286,6 +286,25 @@ func ExampleMachine_Shrink() {
 	// check (op 3): overflow: 4 items
 }
 
+// A foreign consumer — a subprocess, a C library — decodes the
+// remaining bytes itself and reports how many it used, and Advance
+// leaves the tape where its own reads would have.
+func ExampleTape_Advance() {
+	tape := fuzztape.New([]byte{1, 3, 'a', 'b', 'c', 7})
+	op := tape.Byte()
+
+	// The consumer reads a length byte and that many bytes.
+	in := tape.Remaining()
+	n := int(in[0])
+	fmt.Printf("op %d consumes %q\n", op, in[1:1+n])
+	tape.Advance(1 + n)
+
+	fmt.Println(tape.Byte())
+	// Output:
+	// op 1 consumes "abc"
+	// 7
+}
+
 // A replay token carries one input of a machine and the test that runs
 // it. Passed to go test as -fuzztape.replay, it makes Run or Fuzz in
 // that test run the input once, and fail if the input no longer selects

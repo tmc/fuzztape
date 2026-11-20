@@ -19,7 +19,9 @@ func Get(c Config) func([]byte, []Draw, bool) [][]byte { return c.propose }
 
 // A Draw describes one read from a tape.
 type Draw struct {
-	// Kind names the tape read.
+	// Kind is the read: "byte", "bool", "intN", "uint64", "bytes" or
+	// "advance". An input patch cannot change an "advance" read: its
+	// bytes are decoded by a consumer outside the tape.
 	Kind string
 
 	// Bound is the argument of the read: n for "intN", max for

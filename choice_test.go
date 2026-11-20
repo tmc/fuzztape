@@ -41,6 +41,15 @@ func decodeAll(t *Tape) []byte {
 		func(t *Tape) any { return Int64()(t) },
 		func(t *Tape) any { return Duration(0, time.Second)(t) },
 		func(t *Tape) any { return Pick(t, []int{10, 20, 30}) },
+		func(t *Tape) any {
+			n := min(len(t.Remaining()), 3)
+			if n == 0 {
+				t.Advance(1)
+				return 0
+			}
+			t.Advance(n)
+			return n
+		},
 	}
 	var out bytes.Buffer
 	for i := 0; i < 256 && !t.Done(); i++ {
@@ -178,6 +187,9 @@ func decodeChoice(t *Tape, c choice) uint64 {
 		return t.Uint64()
 	case bytesChoice:
 		return uint64(len(t.Bytes(int(c.bound))))
+	case rawBytesChoice:
+		t.Advance(int(c.bound))
+		return uint64(t.Pos())
 	}
 	panic("unknown choice kind")
 }

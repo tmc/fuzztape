@@ -266,7 +266,7 @@ func (s *choiceShrinker) encode(d []byte, c choice, v uint64) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
-	if c.kind == bytesChoice {
+	if c.kind == bytesChoice || c.kind == rawBytesChoice {
 		start, end := content(d, c)
 		copy(enc[len(enc)-int(v):], d[start:end])
 	}
@@ -274,9 +274,11 @@ func (s *choiceShrinker) encode(d []byte, c choice, v uint64) ([]byte, bool) {
 }
 
 // content returns the range of the input holding the contents of bytes
-// choice c: after its length, which is one selector byte or a selector and
-// eight more, and short of value bytes if the input ran out.
+// or rawBytes choice c.
 func content(d []byte, c choice) (start, end int) {
+	if c.kind == rawBytesChoice {
+		return c.off, c.off + c.n
+	}
 	h := 1
 	if c.n > 0 && d[c.off] >= 4 {
 		h = 9
@@ -622,11 +624,11 @@ func (s *choiceShrinker) minimize(i int) {
 func (s *choiceShrinker) minimizeBytes() {
 	for i := 0; i < len(s.log.choices) && !s.spent(); i++ {
 		c := s.log.choices[i]
-		if c.kind != bytesChoice {
+		if c.kind != bytesChoice && c.kind != rawBytesChoice {
 			continue
 		}
 		s.deleteContent(i)
-		if i >= len(s.log.choices) || s.log.choices[i].kind != bytesChoice {
+		if i >= len(s.log.choices) || (s.log.choices[i].kind != bytesChoice && s.log.choices[i].kind != rawBytesChoice) {
 			continue
 		}
 		c = s.log.choices[i]
@@ -690,7 +692,7 @@ func (s *choiceShrinker) spanBytes(sp span) []byte {
 		if !ok {
 			return nil
 		}
-		if c.kind == bytesChoice && c.n > 0 {
+		if (c.kind == bytesChoice || c.kind == rawBytesChoice) && c.n > 0 {
 			start, end := content(s.data, c)
 			copy(enc[len(enc)-int(c.value):], s.data[start:end])
 		}
@@ -1002,7 +1004,7 @@ func (s *choiceShrinker) deleteContent(i int) {
 			return
 		}
 		c := s.log.choices[i]
-		if c.kind != bytesChoice || k >= int(c.value) {
+		if (c.kind != bytesChoice && c.kind != rawBytesChoice) || k >= int(c.value) {
 			return
 		}
 		start, end := content(s.data, c)
