@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 )
 
 // An Outcome reports what happened when an op was selected.
@@ -207,16 +208,38 @@ type Result struct {
 //
 // Exec drives the same execution as [Machine.Run] and [Machine.Fuzz] — one
 // decoder, so an input means the same sequence however it is run — but it
-// creates no synctest bubble. A machine that sets [Machine.Bubble] and
-// needs one, such as one driven by sched, must be run inside a bubble the
-// caller creates:
+// creates no synctest bubble. A machine that sets [Machine.Bubble] must be
+// run inside a bubble the caller creates, or Exec fails it at [PhaseInit]:
 //
 //	synctest.Test(t, func(*testing.T) { res = m.Exec(data) })
 func (m Machine[S]) Exec(data []byte) Result {
+	if m.Bubble && !inBubble() {
+		return Result{Failure: &Failure{
+			Phase:   PhaseInit,
+			Op:      -1,
+			Message: "fuzztape: Machine.Exec of a Bubble machine must run inside a synctest bubble",
+		}}
+	}
 	var splits []int
 	res := m.exec1(data, &splits)
 	res.Splits = splits
 	return res
+}
+
+// inBubble reports whether the calling goroutine is in a synctest bubble.
+// The synctest package has no direct query, but Wait panics outside a
+// bubble; inside one, at the start of an input, it returns once the
+// caller's other goroutines, if any, are durably blocked. Any panic from
+// Wait counts as outside, including the one for a concurrent Wait in the
+// same bubble, so Exec must not run concurrently with another Wait there.
+func inBubble() (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	synctest.Wait()
+	return true
 }
 
 // exec1 runs one input outside a test, recording tape offsets in splits if it

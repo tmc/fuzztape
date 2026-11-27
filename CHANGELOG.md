@@ -17,6 +17,13 @@ Breaking changes:
 
   - (*budget.Ledger).Balanced is renamed to (*budget.Ledger).Check.
 
+  - Machine.Exec fails a Bubble machine at PhaseInit when it is called
+    outside a synctest bubble, instead of running it without fake time
+    and without the bubble's exit check. Wrap such calls in
+    synctest.Test:
+
+        synctest.Test(t, func(*testing.T) { res = m.Exec(data) })
+
   - (*linear.Op).Done no longer takes a *linear.History parameter. Each
     Op is bound to the History that created it via History.Start, and
     Op.Done(out) panics if called on an unstarted Op or more than once.

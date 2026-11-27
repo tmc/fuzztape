@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestMachineExecRecordsRenderedArgs(t *testing.T) {
@@ -540,6 +542,11 @@ func TestExecValidation(t *testing.T) {
 			m:    Machine[int]{Init: func(*T) int { return 0 }, Ops: []Op[int]{{}}},
 			want: "Op[0] has nil Apply",
 		},
+		{
+			name: "Bubble",
+			m:    Machine[int]{Bubble: true, Init: func(*T) int { return 0 }, Ops: []Op[int]{{Name: "step", Apply: func(*T, int) {}}}},
+			want: "must run inside a synctest bubble",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := tc.m.Exec([]byte{0})
@@ -587,5 +594,25 @@ func TestForwardsReports(t *testing.T) {
 	}
 	if got := panicSite(); got != "" {
 		t.Errorf("panicSite() outside panic = %q, want empty", got)
+	}
+}
+
+// TestExecBubble checks that a Bubble machine runs through Exec inside a
+// bubble the caller creates, where its sequence can block on fake time.
+func TestExecBubble(t *testing.T) {
+	m := Machine[int]{
+		Bubble: true,
+		Init:   func(*T) int { return 0 },
+		Ops: []Op[int]{{Name: "sleep", Apply: func(*T, int) {
+			time.Sleep(time.Hour)
+		}}},
+	}
+	var res Result
+	synctest.Test(t, func(*testing.T) { res = m.Exec([]byte{0, 0}) })
+	if res.Failure != nil {
+		t.Fatalf("Exec in a bubble: %v", res.Failure)
+	}
+	if len(res.Records) != 2 {
+		t.Errorf("Exec in a bubble ran %d ops, want 2", len(res.Records))
 	}
 }
