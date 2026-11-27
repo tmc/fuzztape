@@ -34,6 +34,9 @@
 // POSTCONDITION) that the cursor has passed the end of the trace, that
 // is, that every declared event was matched. Without the length check a
 // truncated file still passes.
+//
+// [Check] does the same validation in Go, against the subset of TLA+
+// that package [tlaplus] evaluates, without running TLC.
 package history
 
 import (
@@ -44,6 +47,7 @@ import (
 	"maps"
 
 	"github.com/tmc/fuzztape"
+	"github.com/tmc/fuzztape/tlaplus"
 )
 
 // An Event is one selected op in a history.
@@ -151,4 +155,39 @@ func Read(r io.Reader) ([]Event, error) {
 			return nil, fmt.Errorf("history: line %d: unknown kind %q", n, l.Kind)
 		}
 	}
+}
+
+// Check reports whether events are a behavior of spec. The behavior
+// starts in a state satisfying the predicate init, and each event must
+// be a step of the action that action maps it to, called with the
+// returned arguments.
+//
+// No variable is observed: spec computes every one of them from its
+// own actions, so Check verifies the order and arguments of the ops,
+// not the state the system reported. A machine that can observe its
+// state should check it online with [tlaplus.Trace.Step] instead.
+//
+// A rejected event did not change the system and is skipped as a
+// stutter, as is an event that action maps to the empty name. A failed
+// event still ran, so it is checked like an applied one. The error for
+// a step spec does not allow wraps the [*tlaplus.StepError] and names
+// the event's sequence number.
+func Check(spec *tlaplus.Spec, init string, events []Event, action func(Event) (name string, args []any)) error {
+	tr, err := spec.Start(init, tlaplus.State{})
+	if err != nil {
+		return fmt.Errorf("history: %w", err)
+	}
+	for _, e := range events {
+		if e.Outcome == "rejected" {
+			continue
+		}
+		name, args := action(e)
+		if name == "" {
+			continue
+		}
+		if err := tr.Step(tlaplus.State{}, name, args...); err != nil {
+			return fmt.Errorf("history: event %d (%s): %w", e.Seq, e.Op, err)
+		}
+	}
+	return nil
 }

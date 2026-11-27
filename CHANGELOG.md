@@ -88,6 +88,11 @@ Fixes:
 
 New:
 
+  - history.Check checks a recorded history against a TLA+
+    specification in Go, without TLC: each applied or failed event
+    must be a step of the action it maps to, and rejected events are
+    stutters.
+
   - (*Failure).Error implements the error interface.
 
   - (*tlaplus.StepError).Unwrap exposes the underlying error for

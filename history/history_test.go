@@ -2,6 +2,7 @@ package history_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/tmc/fuzztape"
 	"github.com/tmc/fuzztape/history"
+	"github.com/tmc/fuzztape/tlaplus"
 )
 
 type stack struct{ xs []int }
@@ -176,4 +178,123 @@ func ExampleRead() {
 	// Output:
 	// history: missing end marker after 2 events
 	// 2 <nil>
+}
+
+const counterSpec = `---- MODULE Counter ----
+EXTENDS Naturals
+VARIABLE n
+Init == n = 0
+Add(v) == n' = n + v
+Reset == n > 0 /\ n' = 0
+====`
+
+// counterAction maps a counter event to its action in counterSpec.
+func counterAction(e history.Event) (string, []any) {
+	switch e.Op {
+	case "add":
+		v, _ := strconv.Atoi(e.Args)
+		return "Add", []any{v}
+	case "reset":
+		return "Reset", nil
+	}
+	return "", nil
+}
+
+func TestCheck(t *testing.T) {
+	spec, err := tlaplus.Parse("Counter.tla", []byte(counterSpec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := func(seq int, op, args, outcome string) history.Event {
+		return history.Event{Seq: seq, Op: op, Args: args, Outcome: outcome}
+	}
+	tests := []struct {
+		name   string
+		init   string
+		events []history.Event
+		want   string // substring of the error, or "" for none
+	}{
+		{"empty", "Init", nil, ""},
+		{"allowed", "Init", []history.Event{ev(1, "add", "3", "applied"), ev(2, "reset", "", "applied")}, ""},
+		{"rejected is a stutter", "Init", []history.Event{ev(1, "reset", "", "rejected"), ev(2, "add", "1", "applied")}, ""},
+		{"unmapped is a stutter", "Init", []history.Event{ev(1, "get", "", "applied"), ev(2, "add", "1", "applied")}, ""},
+		{"disallowed", "Init", []history.Event{ev(1, "add", "2", "applied"), ev(2, "reset", "", "applied"), ev(3, "reset", "", "applied")}, "event 3 (reset): step 3: Reset"},
+		{"seq counts stutters", "Init", []history.Event{ev(1, "reset", "", "rejected"), ev(2, "reset", "", "applied")}, "event 2 (reset): step 1: Reset"},
+		{"failed is checked", "Init", []history.Event{ev(1, "reset", "", "failed")}, "event 1 (reset): step 1: Reset"},
+		{"bad init", "Nope", nil, "history: "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := history.Check(spec, tt.init, tt.events, counterAction)
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("Check: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Check error = %v, want it to contain %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestCheckStepError(t *testing.T) {
+	spec, err := tlaplus.Parse("Counter.tla", []byte(counterSpec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = history.Check(spec, "Init", []history.Event{{Seq: 1, Op: "reset", Outcome: "applied"}}, counterAction)
+	var se *tlaplus.StepError
+	if !errors.As(err, &se) {
+		t.Fatalf("Check error = %v (%T), want a *tlaplus.StepError", err, err)
+	}
+	if se.Action != "Reset" {
+		t.Errorf("StepError.Action = %q, want %q", se.Action, "Reset")
+	}
+}
+
+// Check replays a history against a specification of the system. Here
+// the history comes from a run, through Write and Read, as it would
+// from a file; the second history resets a counter that is already
+// zero, which the specification does not allow.
+func ExampleCheck() {
+	type counter struct{ n int }
+	m := fuzztape.Machine[*counter]{
+		Init: func(*fuzztape.T) *counter { return new(counter) },
+		Ops: []fuzztape.Op[*counter]{
+			fuzztape.NewRecordedOp("add",
+				func(t *fuzztape.Tape) int { return int(t.Byte()) },
+				strconv.Itoa,
+				func(_ *fuzztape.T, c *counter, v int) { c.n += v }),
+			{Name: "reset", Apply: func(t *fuzztape.T, c *counter) {
+				if c.n == 0 {
+					t.Rejectf("already zero")
+				}
+				c.n = 0
+			}},
+		},
+	}
+	spec, err := tlaplus.Parse("Counter.tla", []byte(counterSpec))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	var buf bytes.Buffer
+	if err := history.Write(&buf, m.Exec([]byte{1, 0, 3, 1})); err != nil {
+		fmt.Println(err)
+		return
+	}
+	events, err := history.Read(&buf)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(history.Check(spec, "Init", events, counterAction))
+
+	buggy := []history.Event{{Seq: 1, Op: "reset", Outcome: "applied"}}
+	fmt.Println(history.Check(spec, "Init", buggy, counterAction))
+	// Output:
+	// <nil>
+	// history: event 1 (reset): step 1: Reset: Counter.tla:6:10: n > 0 is false
 }
