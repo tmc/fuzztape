@@ -62,6 +62,11 @@ Fixes:
     in Spec.With and Spec.observe; defers unsupported LOCAL
     definitions; and uses binary search in Spec.except.
 
+  - Shrinking a Machine.Bubble failure caused by a goroutine left
+    blocked at the end of a sequence now reduces the input. The bubble's
+    exit panic is recorded as a PhaseCleanup failure, so shrinking can
+    tell it apart from a passing input.
+
   - cmd/fuzztape forwards -tags to go test, matches cmd/go's Fuzz
     target naming rules (rejecting lowercase after Fuzz, generic
     functions and multi-name parameter lists), parses space-separated

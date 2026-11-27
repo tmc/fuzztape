@@ -681,6 +681,40 @@ func TestMachineBubbleCanary(t *testing.T) {
 	wantAll(t, out, "deadlock", "synctest bubble", "op sequence", "shrunk failing input")
 }
 
+// TestMachineBubbleShrinksLeak proves that shrink strictly reduces a
+// multi-op failing input for a bubbled machine that leaks a goroutine.
+func TestMachineBubbleShrinksLeak(t *testing.T) {
+	// In leaker, noop has weight 3 and leak has weight 1 (total 4).
+	// Tape.IntN(4) maps byte 0 -> 0 (noop) and byte 2 -> 3 (leak),
+	// so 5 noops followed by leak is a 6-byte, 6-op failing input.
+	data := []byte{0, 0, 0, 0, 0, 2}
+	if os.Getenv("FUZZTAPE_CANARY") == "1" {
+		shrunk := leaker.shrink(t, data, nil)
+		ops := leaker.Trace(t, shrunk)
+		t.Logf("SHRUNK_LEN=%d SHRUNK_OPS=%d SHRUNK_DATA=%x", len(shrunk), len(ops), shrunk)
+		return
+	}
+	out, _ := runChild(t, "^TestMachineBubbleShrinksLeak$")
+	var gotLen, gotOps int
+	var found bool
+	for line := range strings.SplitSeq(out, "\n") {
+		if _, after, ok := strings.Cut(line, "SHRUNK_LEN="); ok {
+			if _, err := fmt.Sscanf(after, "%d SHRUNK_OPS=%d", &gotLen, &gotOps); err == nil {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("child did not log SHRUNK_LEN; output:\n%s", out)
+	}
+	if gotLen >= len(data) {
+		t.Errorf("bubble leak did not shrink bytes: got len %d, original %d\noutput:\n%s", gotLen, len(data), out)
+	}
+	if gotOps != 1 {
+		t.Errorf("bubble leak did not shrink ops: got %d ops, want 1\noutput:\n%s", gotOps, out)
+	}
+}
+
 // TestCorpusFileRoundTrip covers the seed corpus reader against the
 // writer's own output, including inputs that need escaping.
 func TestCorpusFileRoundTrip(t *testing.T) {

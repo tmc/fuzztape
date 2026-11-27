@@ -314,6 +314,15 @@ func (m Machine[S]) runTape(t *testing.T, data []byte, stacks bool, splits *[]in
 	defer func() {
 		if m.Bubble {
 			if r := recover(); r != nil {
+				if out != nil && out.Failure == nil {
+					out.Failure = &Failure{
+						Phase:   PhaseCleanup,
+						Op:      len(applied) - 1,
+						Message: fmt.Sprintf("fuzztape: %v", r),
+						format:  "fuzztape: bubble deadlock",
+						site:    "synctest.Test",
+					}
+				}
 				if stacks {
 					t.Errorf("fuzztape: %v\n\n%s", r, bubbleStacks())
 				} else {
