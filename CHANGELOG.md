@@ -67,6 +67,10 @@ Fixes:
     exit panic is recorded as a PhaseCleanup failure, so shrinking can
     tell it apart from a passing input.
 
+  - Failure sites are attributed correctly when the package is built
+    under a module path other than github.com/tmc/fuzztape, such as a
+    fork.
+
   - cmd/fuzztape forwards -tags to go test, matches cmd/go's Fuzz
     target naming rules (rejecting lowercase after Fuzz, generic
     functions and multi-name parameter lists), parses space-separated

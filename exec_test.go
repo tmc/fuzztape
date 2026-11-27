@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"math/rand"
 	"os"
+	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -567,5 +569,23 @@ func TestFailureError(t *testing.T) {
 	var nilFailure *Failure
 	if s := nilFailure.Error(); s != "<nil>" {
 		t.Errorf("(*Failure)(nil).Error() = %q, want \"<nil>\"", s)
+	}
+}
+
+func TestForwardsReports(t *testing.T) {
+	if name := runtime.FuncForPC(reflect.ValueOf(callsite).Pointer()).Name(); !strings.HasPrefix(name, pkgPrefix) {
+		t.Fatalf("runtime name of callsite = %q, want prefix pkgPrefix = %q", name, pkgPrefix)
+	}
+	if !forwardsReports(pkgPrefix + "(*T).Errorf") {
+		t.Errorf("forwardsReports(%q) = false, want true", pkgPrefix+"(*T).Errorf")
+	}
+	if !forwardsReports(pkgPrefix + "(*execution[int]).Fatalf") {
+		t.Errorf("forwardsReports(%q) = false, want true", pkgPrefix+"(*execution[int]).Fatalf")
+	}
+	if forwardsReports("example.com/other.(*T).Errorf") {
+		t.Error("forwardsReports matched foreign package")
+	}
+	if got := panicSite(); got != "" {
+		t.Errorf("panicSite() outside panic = %q, want empty", got)
 	}
 }

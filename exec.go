@@ -3,6 +3,7 @@ package fuzztape
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -143,10 +144,15 @@ func callsite() string {
 	}
 }
 
+// pkgPrefix is the prefix of this package's function names in a stack
+// trace. It is derived rather than written out so that a fork built
+// under another module path still recognizes its own frames.
+var pkgPrefix = reflect.TypeFor[T]().PkgPath() + "."
+
 // forwardsReports reports whether name is one of this package's
 // functions that passes a failure along rather than raising it.
 func forwardsReports(name string) bool {
-	if !strings.HasPrefix(name, "github.com/tmc/fuzztape.") {
+	if !strings.HasPrefix(name, pkgPrefix) {
 		return false
 	}
 	return strings.HasSuffix(name, ".Errorf") || strings.HasSuffix(name, ".Fatalf")
