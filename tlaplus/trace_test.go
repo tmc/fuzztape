@@ -213,6 +213,28 @@ func TestUndetermined(t *testing.T) {
 	}
 }
 
+func TestStepErrorUnwrap(t *testing.T) {
+	spec, err := Parse("Coin.tla", []byte(coinSpec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = spec.Start("Init", State{"coin": "edge"})
+	var se *StepError
+	if !errors.As(err, &se) {
+		t.Fatalf("Start error = %T (%v), want *StepError", err, err)
+	}
+	inner := errors.Unwrap(se)
+	if inner == nil {
+		t.Fatalf("errors.Unwrap(%T) = nil, want underlying error", se)
+	}
+	if !errors.Is(err, inner) {
+		t.Errorf("errors.Is(err, inner) = false, want true")
+	}
+	if !strings.Contains(inner.Error(), "Coin.tla:5:9") {
+		t.Errorf("inner.Error() = %q, want location Coin.tla:5:9", inner.Error())
+	}
+}
+
 func TestParseErrors(t *testing.T) {
 	tests := []struct {
 		name, src, want string

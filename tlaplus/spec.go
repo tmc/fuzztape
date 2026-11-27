@@ -164,10 +164,16 @@ type StepError struct {
 	Step   int    // number of the observation that was rejected; 0 is the initial state
 	Action string // the action as called, in TLA+ syntax, such as Put("a", "1")
 	Reason string // the innermost failing condition, with file:line:column
+	err    error
 }
 
 func (e *StepError) Error() string {
 	return fmt.Sprintf("step %d: %s: %s", e.Step, e.Action, e.Reason)
+}
+
+// Unwrap returns the underlying error that caused the step to fail, if any.
+func (e *StepError) Unwrap() error {
+	return e.err
 }
 
 // A Trace is a partially observed execution being checked against a
@@ -314,11 +320,13 @@ func (s *Spec) successors(d *opDef, args []value, frontier [][]value, obs []valu
 		})
 	}
 	if len(states) == 0 {
+		var cause error
 		reason := d.name + " is not enabled"
 		if f.msg != "" {
-			reason = (&posError{file: s.file, pos: f.at, msg: f.msg}).Error()
+			cause = &posError{file: s.file, pos: f.at, msg: f.msg}
+			reason = cause.Error()
 		}
-		return nil, &StepError{Step: step, Action: call, Reason: reason}
+		return nil, &StepError{Step: step, Action: call, Reason: reason, err: cause}
 	}
 	return states, nil
 }

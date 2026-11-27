@@ -83,6 +83,9 @@ New:
 
   - (*Failure).Error implements the error interface.
 
+  - (*tlaplus.StepError).Unwrap exposes the underlying error for
+    errors.Is and errors.As.
+
   - (*stats.Report).Log now accepts interface{ Logf(string, ...any) }
     instead of testing.TB, so *fuzztape.T satisfies it alongside
     *testing.T, *testing.F and testing.TB.
