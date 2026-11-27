@@ -87,6 +87,17 @@ type Failure struct {
 	site   string
 }
 
+// Error formats f as an error string.
+func (f *Failure) Error() string {
+	if f == nil {
+		return "<nil>"
+	}
+	if f.Op >= 0 {
+		return fmt.Sprintf("%s (op %d): %s", f.Phase, f.Op, f.Message)
+	}
+	return fmt.Sprintf("%s: %s", f.Phase, f.Message)
+}
+
 // sameAs reports whether g is, for shrinking's purposes, the failure f
 // is. Two failures match when they were reported from the same place
 // with the same format string in the same phase; the op index is not

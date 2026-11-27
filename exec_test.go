@@ -553,3 +553,19 @@ func TestExecValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestFailureError(t *testing.T) {
+	var _ error = (*Failure)(nil)
+	f := &Failure{Phase: PhaseApply, Op: 2, Message: "boom"}
+	if s := f.Error(); s != "apply (op 2): boom" {
+		t.Errorf("apply Failure.Error() = %q, want %q", s, "apply (op 2): boom")
+	}
+	initFail := &Failure{Phase: PhaseInit, Op: -1, Message: "bad init"}
+	if s := initFail.Error(); s != "init: bad init" {
+		t.Errorf("init Failure.Error() = %q, want %q", s, "init: bad init")
+	}
+	var nilFailure *Failure
+	if s := nilFailure.Error(); s != "<nil>" {
+		t.Errorf("(*Failure)(nil).Error() = %q, want \"<nil>\"", s)
+	}
+}
