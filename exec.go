@@ -207,8 +207,11 @@ type Result struct {
 //
 // Exec drives the same execution as [Machine.Run] and [Machine.Fuzz] — one
 // decoder, so an input means the same sequence however it is run — but it
-// creates no synctest bubble. Machines that set [Machine.Bubble] must run
-// through Run or Fuzz for the bubble's exit check to happen at all.
+// creates no synctest bubble. A machine that sets [Machine.Bubble] and
+// needs one, such as one driven by sched, must be run inside a bubble the
+// caller creates:
+//
+//	synctest.Test(t, func(*testing.T) { res = m.Exec(data) })
 func (m Machine[S]) Exec(data []byte) Result {
 	var splits []int
 	res := m.exec1(data, &splits)
