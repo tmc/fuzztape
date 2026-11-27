@@ -102,7 +102,7 @@ func main() {
 	switch rest := fs.Args(); len(rest) {
 	case 0:
 	case 1:
-		dir = rest[0]
+		dir = normalizeDir(rest[0])
 	default:
 		usage()
 	}
@@ -160,6 +160,21 @@ func usage() {
 type target struct {
 	Pkg  string `json:"pkg"`
 	Name string `json:"name"`
+}
+
+// normalizeDir strips a trailing /... (or bare ...) package pattern
+// suffix so filepath.WalkDir and cmd.Dir receive a real directory.
+func normalizeDir(dir string) string {
+	switch {
+	case dir == "..." || dir == "./...":
+		return "."
+	case strings.HasSuffix(dir, "/..."):
+		return strings.TrimSuffix(dir, "/...")
+	case strings.HasSuffix(dir, string(filepath.Separator)+"..."):
+		return strings.TrimSuffix(dir, string(filepath.Separator)+"...")
+	default:
+		return dir
+	}
 }
 
 // discover walks dir and returns every fuzz target it finds, sorted.

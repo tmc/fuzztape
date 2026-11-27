@@ -312,3 +312,29 @@ func TestGoflagsTags(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverDotDotDot(t *testing.T) {
+	dir := t.TempDir()
+	mkdir(t, filepath.Join(dir, "sub"))
+	write(t, filepath.Join(dir, "sub", "a_test.go"), `package sub
+
+import "testing"
+
+func FuzzSub(f *testing.F) {}
+`)
+	t.Chdir(dir)
+	for _, arg := range []string{"./...", "...", filepath.Join(dir, "..."), "sub/..."} {
+		t.Run(arg, func(t *testing.T) {
+			targets, gaps, err := discover(buildContext(""), normalizeDir(arg))
+			if err != nil {
+				t.Fatalf("discover(%q): %v", arg, err)
+			}
+			if len(gaps) != 0 {
+				t.Errorf("discover(%q) gaps = %v", arg, gaps)
+			}
+			if len(targets) != 1 || targets[0].Name != "FuzzSub" {
+				t.Errorf("discover(%q) targets = %v, want [FuzzSub]", arg, targets)
+			}
+		})
+	}
+}
