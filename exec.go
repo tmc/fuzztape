@@ -584,8 +584,6 @@ func (r *execReporter) Fatalf(string, ...any) { panic(fatal{}) }
 
 func (r *execReporter) Logf(string, ...any) {}
 
-func (r *execReporter) Helper() {}
-
 func (r *execReporter) Name() string { return "" }
 
 func (r *execReporter) testingTB() testing.TB { return nil }

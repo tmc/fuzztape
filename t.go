@@ -43,7 +43,6 @@ type reporter interface {
 	Errorf(string, ...any)
 	Fatalf(string, ...any)
 	Logf(string, ...any)
-	Helper()
 	Name() string
 	TempDir() string
 
@@ -70,7 +69,6 @@ func (r testReporter) Logf(format string, args ...any) {
 	r.tb.Helper()
 	r.tb.Logf(format, args...)
 }
-func (r testReporter) Helper()               { r.tb.Helper() }
 func (r testReporter) Name() string          { return r.tb.Name() }
 func (r testReporter) TempDir() string       { return r.tb.TempDir() }
 func (r testReporter) testingTB() testing.TB { return r.tb }
