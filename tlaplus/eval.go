@@ -623,13 +623,13 @@ func (s *Spec) evalApply(e *applyExpr, c *ctx) value {
 		}
 		return op.call(e.p, s.evalArgs(e.args, c))
 	}
-	if f, ok := builtins[e.name]; ok && s.visible[e.name] {
+	if f, ok := lookupBuiltin(e.name); ok && s.visible[e.name] {
 		if n := builtinArity(e.name); len(e.args) != n {
 			s.errorf(e.p, "%s takes %d arguments, got %d", e.name, n, len(e.args))
 		}
 		return f(s, e.p, s.evalArgs(e.args, c))
 	}
-	if _, ok := builtins[e.name]; ok {
+	if _, ok := lookupBuiltin(e.name); ok {
 		s.errorf(e.p, "undefined: %s (not in the modules this one extends)", e.name)
 	}
 	s.errorf(e.p, "undefined: %s", e.name)

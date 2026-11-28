@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/bits"
 	"slices"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -31,7 +32,21 @@ var moduleExtends = map[string][]string{
 var core = []string{"=", "#", "~", "=>", "<=>", `\in`, `\notin`, `\cup`, `\cap`, `\`,
 	`\subseteq`, `\subset`, `\supseteq`, `\supset`, "SUBSET", "UNION", "DOMAIN", "BOOLEAN", "STRING"}
 
-var builtins map[string]builtin
+// builtins maps each built-in operator to its implementation. It is
+// built on first use, so a program that links the package without
+// evaluating a spec does not build it.
+var (
+	builtinsOnce sync.Once
+	builtins     map[string]builtin
+)
+
+// lookupBuiltin returns the implementation of the built-in operator
+// name, if there is one.
+func lookupBuiltin(name string) (builtin, bool) {
+	builtinsOnce.Do(initBuiltins)
+	f, ok := builtins[name]
+	return f, ok
+}
 
 // arity gives the number of arguments each builtin takes: two unless
 // listed here.
@@ -48,7 +63,7 @@ func builtinArity(name string) int {
 	return 2
 }
 
-func init() {
+func initBuiltins() {
 	builtins = map[string]builtin{
 		"=": func(s *Spec, at pos, a []value) value { return s.equal(at, a[0], a[1]) },
 		"#": func(s *Spec, at pos, a []value) value { return !s.equal(at, a[0], a[1]) },
