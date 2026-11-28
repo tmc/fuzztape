@@ -147,11 +147,11 @@ func lengths(who string, max int) int {
 	return max + 1
 }
 
-// Pick returns one of opts, chosen by the tape. It panics if opts is
-// empty. A zero tape picks opts[0].
+// Pick returns one of opts, chosen by t: a [*Tape], or a [*T] directly.
+// It panics if opts is empty. A zero tape picks opts[0].
 //
 // The type parameter is named V rather than the conventional T because
 // this package has a type named [T].
-func Pick[V any](t *Tape, opts []V) V {
+func Pick[V any](t interface{ IntN(n int) int }, opts []V) V {
 	return opts[t.IntN(len(opts))]
 }

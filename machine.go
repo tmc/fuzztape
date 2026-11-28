@@ -40,6 +40,16 @@ type Op[S any] struct {
 	Apply func(t *T, s S)
 }
 
+// WithWeight returns a copy of op with Weight set to n. It lets an op
+// returned by a constructor, such as one from package sched or faults,
+// take a weight in place:
+//
+//	sched.StepOp[*state]("step", getSched).WithWeight(3)
+func (op Op[S]) WithWeight(n int) Op[S] {
+	op.Weight = n
+	return op
+}
+
 // NewOp returns an op that draws one parameter with g and passes it to
 // apply. The parameter is drawn once, before apply runs, which is what
 // lets two implementations of the same operation — a system under test

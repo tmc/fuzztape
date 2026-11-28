@@ -36,3 +36,30 @@ func TestCorpusEntries(t *testing.T) {
 		t.Errorf("corpusEntries(dir) = %d entries, %v; want 1, nil", len(entries), err)
 	}
 }
+
+func TestWithWeight(t *testing.T) {
+	op := Op[int]{Name: "a", Weight: 1, Apply: func(*T, int) {}}
+	w := op.WithWeight(5)
+	if w.Weight != 5 || w.Name != "a" || w.Apply == nil {
+		t.Errorf("WithWeight(5) = %+v, want op with Weight 5", w)
+	}
+	if op.Weight != 1 {
+		t.Errorf("WithWeight changed the original: Weight = %d, want 1", op.Weight)
+	}
+}
+
+func TestPickT(t *testing.T) {
+	var got string
+	m := Machine[int]{
+		Init: func(*T) int { return 0 },
+		Ops: []Op[int]{{Name: "pick", Apply: func(t *T, _ int) {
+			got = Pick(t, []string{"x", "y", "z"})
+		}}},
+	}
+	if res := m.Exec([]byte{0, 2}); res.Failure != nil {
+		t.Fatalf("Exec: %v", res.Failure)
+	}
+	if want := Pick(New([]byte{2}), []string{"x", "y", "z"}); got != want {
+		t.Errorf("Pick(t, ...) = %q, want %q, as Pick(t.Tape, ...) gives", got, want)
+	}
+}

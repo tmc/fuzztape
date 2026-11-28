@@ -108,6 +108,11 @@ Fixes:
 
 New:
 
+  - Op.WithWeight returns a copy of an op with its Weight set, for ops
+    from constructors such as sched.StepOp and the faults ops.
+    fuzztape.Pick accepts anything with an IntN method, so an op can
+    call Pick(t, opts) with its *T instead of t.Tape.
+
   - (*faults.ReadWriter).Reset disarms every armed fault, for a
     machine that replaces RW between rounds. faults.ShortWriteOp with
     no errs arms a nil error, reported as io.ErrShortWrite when the
