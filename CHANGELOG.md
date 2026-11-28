@@ -99,6 +99,10 @@ Fixes:
   - history.Read returns the underlying reader error after the end
     marker instead of reporting it as data after the marker.
 
+  - corpus.Audit decodes seeds with Machine.Exec, inside a synctest
+    bubble for a Bubble machine, and reports a seed that fails the
+    machine on t.
+
   - cmd/fuzztape forwards -tags to go test, matches cmd/go's Fuzz
     target naming rules (rejecting lowercase after Fuzz, generic
     functions and multi-name parameter lists), parses space-separated

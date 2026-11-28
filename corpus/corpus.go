@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/tmc/fuzztape"
 	"github.com/tmc/fuzztape/internal/fuzzfile"
@@ -125,7 +126,7 @@ func Audit[S any](t *testing.T, m fuzztape.Machine[S], dir string) []Finding {
 			findings = append(findings, Finding{Path: path, Reason: "unreadable: " + err.Error()})
 			continue
 		}
-		ops := m.Trace(t, data)
+		ops := decode(t, m, path, data)
 		if len(ops) == 0 {
 			findings = append(findings, Finding{Path: path, Reason: "decodes to no ops"})
 			continue
@@ -142,4 +143,33 @@ func Audit[S any](t *testing.T, m fuzztape.Machine[S], dir string) []Finding {
 		seen[key] = path
 	}
 	return findings
+}
+
+// decode runs data through m and returns the op sequence it decodes to,
+// one string per selected op with its outcome, so that two seeds match
+// only when they select the same ops with the same outcomes. A seed that
+// fails the machine is reported on t. A Bubble machine runs in a bubble.
+func decode[S any](t *testing.T, m fuzztape.Machine[S], path string, data []byte) []string {
+	t.Helper()
+	var res fuzztape.Result
+	if m.Bubble {
+		synctest.Test(t, func(*testing.T) { res = m.Exec(data) })
+	} else {
+		res = m.Exec(data)
+	}
+	if res.Failure != nil {
+		t.Errorf("corpus: %s fails the machine: %v", path, res.Failure)
+	}
+	ops := make([]string, len(res.Records))
+	for i, r := range res.Records {
+		switch {
+		case r.Outcome == fuzztape.Rejected:
+			ops[i] = r.Name + " (rejected: " + r.Reason + ")"
+		case r.Reason != "":
+			ops[i] = r.Name + " (" + r.Reason + ")"
+		default:
+			ops[i] = r.Name
+		}
+	}
+	return ops
 }

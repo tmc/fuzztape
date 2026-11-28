@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tmc/fuzztape"
 	"github.com/tmc/fuzztape/corpus"
@@ -214,5 +215,23 @@ func mustWrite(t *testing.T, dir string, data []byte) {
 	t.Helper()
 	if _, err := corpus.Save(dir, data); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestAuditBubble checks that Audit runs a Bubble machine in a bubble,
+// where an op that sleeps on fake time completes.
+func TestAuditBubble(t *testing.T) {
+	m := fuzztape.Machine[int]{
+		Bubble: true,
+		Init:   func(*fuzztape.T) int { return 0 },
+		Ops: []fuzztape.Op[int]{{Name: "sleep", Apply: func(*fuzztape.T, int) {
+			time.Sleep(time.Hour)
+		}}},
+	}
+	dir := t.TempDir()
+	mustWrite(t, dir, []byte{0})
+	mustWrite(t, dir, []byte{0, 0})
+	if findings := corpus.Audit(t, m, dir); len(findings) != 0 {
+		t.Errorf("findings = %v, want none", findings)
 	}
 }
