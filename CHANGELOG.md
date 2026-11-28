@@ -93,6 +93,9 @@ Fixes:
   - (*stats.Report).Log marks itself a helper and no longer holds the
     report lock while calling Logf.
 
+  - history.Read returns the underlying reader error after the end
+    marker instead of reporting it as data after the marker.
+
   - cmd/fuzztape forwards -tags to go test, matches cmd/go's Fuzz
     target naming rules (rejecting lowercase after Fuzz, generic
     functions and multi-name parameter lists), parses space-separated

@@ -147,8 +147,14 @@ func Read(r io.Reader) ([]Event, error) {
 			if !maps.Equal(l.Ops, ops) {
 				return nil, fmt.Errorf("history: line %d: end marker declares op counts %v, read %v", n, l.Ops, ops)
 			}
-			if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+			// Anything decodable, or anything that fails to decode, is
+			// data after the marker; any other error is the reader's.
+			var syntax *json.SyntaxError
+			switch _, err := dec.Token(); {
+			case err == nil, errors.As(err, &syntax):
 				return nil, fmt.Errorf("history: line %d: data after end marker", n)
+			case !errors.Is(err, io.EOF):
+				return nil, fmt.Errorf("history: after end marker: %w", err)
 			}
 			return events, nil
 		default:

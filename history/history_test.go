@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/tmc/fuzztape"
 	"github.com/tmc/fuzztape/history"
@@ -297,4 +299,21 @@ func ExampleCheck() {
 	// Output:
 	// <nil>
 	// history: event 1 (reset): step 1: Reset: Counter.tla:6:10: n > 0 is false
+}
+
+func TestReadAfterEndMarker(t *testing.T) {
+	h := `{"kind":"event","seq":1,"op":"add","args":"3","outcome":"applied"}
+{"kind":"end","count":1,"ops":{"add":1}}
+`
+	errBoom := errors.New("boom")
+	_, err := history.Read(io.MultiReader(strings.NewReader(h), iotest.ErrReader(errBoom)))
+	if !errors.Is(err, errBoom) {
+		t.Errorf("Read with a failing reader after the marker = %v, want it to wrap %v", err, errBoom)
+	}
+	for _, tail := range []string{"{}\n", "junk\n"} {
+		_, err := history.Read(strings.NewReader(h + tail))
+		if err == nil || !strings.Contains(err.Error(), "data after end marker") {
+			t.Errorf("Read with %q after the marker = %v, want data after end marker", tail, err)
+		}
+	}
 }
