@@ -34,6 +34,12 @@ Breaking changes:
 
         synctest.Test(t, func(*testing.T) { res = m.Exec(data) })
 
+  - The sut and model callbacks of model.Op, model.OpFunc and model.Do
+    take the op's *fuzztape.T first: func(t *fuzztape.T, s S, v A) R.
+    A sut can reject the op with t.Rejectf before changing anything,
+    and the model then does not run. Add a leading *fuzztape.T
+    parameter (or _) to existing callbacks.
+
   - (*linear.Op).Done no longer takes a *linear.History parameter. Each
     Op is bound to the History that created it via History.Start, and
     Op.Done(out) panics if called on an unstarted Op or more than once.

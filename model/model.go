@@ -49,21 +49,27 @@ func Init[S, M any](sut func(t *fuzztape.T) S, model func(t *fuzztape.T) M) func
 // for each side would be a bug rather than a nicety: a tape is consumed
 // front to back, so the second draw would read the bytes after the
 // first and drive the model with different input than the system under
-// test, reporting a mismatch on every op.
-func Op[S, M, A any, R comparable](name string, g fuzztape.Gen[A], sut func(s S, v A) R, model func(m M, v A) R) fuzztape.Op[Pair[S, M]] {
+// test, reporting a mismatch on every op. For the same reason, draw
+// anything both sides need with g, not from t inside a callback.
+//
+// Both callbacks receive the op's *fuzztape.T, and sut runs first. A
+// sut that finds the op does not apply calls [fuzztape.T.Rejectf]
+// before changing anything, and model then does not run; a callback
+// can also report with Errorf or Logf.
+func Op[S, M, A any, R comparable](name string, g fuzztape.Gen[A], sut func(t *fuzztape.T, s S, v A) R, model func(t *fuzztape.T, m M, v A) R) fuzztape.Op[Pair[S, M]] {
 	return OpFunc(name, g, sut, model, func(got, want R) bool { return got == want })
 }
 
 // OpFunc is [Op] for a result that is not comparable, or one whose
 // equality is not ==: a slice, a struct holding a time, a value with a
 // tolerance.
-func OpFunc[S, M, A, R any](name string, g fuzztape.Gen[A], sut func(s S, v A) R, model func(m M, v A) R, equal func(got, want R) bool) fuzztape.Op[Pair[S, M]] {
+func OpFunc[S, M, A, R any](name string, g fuzztape.Gen[A], sut func(t *fuzztape.T, s S, v A) R, model func(t *fuzztape.T, m M, v A) R, equal func(got, want R) bool) fuzztape.Op[Pair[S, M]] {
 	return fuzztape.Op[Pair[S, M]]{
 		Name: name,
 		Apply: func(t *fuzztape.T, p Pair[S, M]) {
 			v := g(t.Tape)
-			got := sut(p.SUT, v)
-			want := model(p.Model, v)
+			got := sut(t, p.SUT, v)
+			want := model(t, p.Model, v)
 			if !equal(got, want) {
 				t.Fatalf("model: %s(%+v) = %+v, model says %+v", name, v, got, want)
 			}
@@ -74,14 +80,14 @@ func OpFunc[S, M, A, R any](name string, g fuzztape.Gen[A], sut func(s S, v A) R
 // Do returns an op that applies a drawn parameter to both
 // implementations and compares nothing. It is for operations with no
 // observable result, whose divergence shows up in a later op or in
-// [Equal].
-func Do[S, M, A any](name string, g fuzztape.Gen[A], sut func(s S, v A), model func(m M, v A)) fuzztape.Op[Pair[S, M]] {
+// [Equal]. The callbacks receive t as for [Op].
+func Do[S, M, A any](name string, g fuzztape.Gen[A], sut func(t *fuzztape.T, s S, v A), model func(t *fuzztape.T, m M, v A)) fuzztape.Op[Pair[S, M]] {
 	return fuzztape.Op[Pair[S, M]]{
 		Name: name,
 		Apply: func(t *fuzztape.T, p Pair[S, M]) {
 			v := g(t.Tape)
-			sut(p.SUT, v)
-			model(p.Model, v)
+			sut(t, p.SUT, v)
+			model(t, p.Model, v)
 		},
 	}
 }

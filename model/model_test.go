@@ -53,14 +53,14 @@ type popped struct {
 func ops() []fuzztape.Op[model.Pair[*queue, *[]int]] {
 	return []fuzztape.Op[model.Pair[*queue, *[]int]]{
 		model.Do("push", fuzztape.IntRange(0, 99),
-			func(q *queue, v int) { q.Push(v) },
-			func(m *[]int, v int) { *m = append(*m, v) }),
+			func(_ *fuzztape.T, q *queue, v int) { q.Push(v) },
+			func(_ *fuzztape.T, m *[]int, v int) { *m = append(*m, v) }),
 		model.Op("pop", fuzztape.Const(0),
-			func(q *queue, _ int) popped {
+			func(_ *fuzztape.T, q *queue, _ int) popped {
 				v, ok := q.Pop()
 				return popped{v, ok}
 			},
-			func(m *[]int, _ int) popped {
+			func(_ *fuzztape.T, m *[]int, _ int) popped {
 				if len(*m) == 0 {
 					return popped{0, false}
 				}
@@ -122,8 +122,8 @@ func TestCanary(t *testing.T) {
 func TestOpDrawsParameterOnce(t *testing.T) {
 	var sutSaw, modelSaw []int
 	op := model.Op("draw", fuzztape.IntRange(0, 1<<20),
-		func(s *int, v int) int { sutSaw = append(sutSaw, v); return 0 },
-		func(m *int, v int) int { modelSaw = append(modelSaw, v); return 0 })
+		func(_ *fuzztape.T, s *int, v int) int { sutSaw = append(sutSaw, v); return 0 },
+		func(_ *fuzztape.T, m *int, v int) int { modelSaw = append(modelSaw, v); return 0 })
 
 	p := model.Pair[*int, *int]{SUT: new(int), Model: new(int)}
 	for i := range 256 {
@@ -155,8 +155,8 @@ func TestOpDrawsParameterOnce(t *testing.T) {
 // the shrinker, the op log, and the saved corpus file with it.
 func TestMismatchIsReportedNotPanicked(t *testing.T) {
 	op := model.Op("differ", fuzztape.Const(0),
-		func(s *int, _ int) int { return 1 },
-		func(m *int, _ int) int { return 2 })
+		func(_ *fuzztape.T, s *int, _ int) int { return 1 },
+		func(_ *fuzztape.T, m *int, _ int) int { return 2 })
 
 	fake := &recorder{TB: t}
 	func() {
@@ -190,3 +190,39 @@ func (r *recorder) Fatalf(format string, args ...any) {
 }
 
 func (r *recorder) Helper() {}
+
+// TestOpReject checks that a sut that rejects the op stops it before the
+// model runs, so the op is recorded as rejected and the sides stay in step.
+func TestOpReject(t *testing.T) {
+	modelRan := false
+	m := fuzztape.Machine[model.Pair[*int, *int]]{
+		Init: model.Init(
+			func(*fuzztape.T) *int { return new(int) },
+			func(*fuzztape.T) *int { return new(int) }),
+		Ops: []fuzztape.Op[model.Pair[*int, *int]]{
+			model.Op("dec", fuzztape.Const(0),
+				func(t *fuzztape.T, s *int, _ int) int {
+					if *s == 0 {
+						t.Rejectf("already zero")
+					}
+					*s--
+					return *s
+				},
+				func(_ *fuzztape.T, m *int, _ int) int {
+					modelRan = true
+					*m--
+					return *m
+				}),
+		},
+	}
+	res := m.Exec([]byte{0})
+	if res.Failure != nil {
+		t.Fatalf("Exec: %v", res.Failure)
+	}
+	if len(res.Records) != 1 || res.Records[0].Outcome != fuzztape.Rejected {
+		t.Fatalf("Records = %+v, want one rejected op", res.Records)
+	}
+	if modelRan {
+		t.Error("model ran after sut rejected the op")
+	}
+}
