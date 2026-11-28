@@ -9,10 +9,13 @@ import (
 	"github.com/tmc/fuzztape/repro"
 )
 
-// Repro formats a failing input and its decoded op trace as a standalone
-// regression test.
-func ExampleRepro() {
-	src := repro.Repro("TestQueueRepro", "queueMachine", []byte{0x00, 0x01}, []string{"push", "pop"})
+// Source formats a failing input and its decoded op trace as a
+// standalone regression test.
+func ExampleSource() {
+	src, err := repro.Source("TestQueueRepro", "queueMachine", []byte{0x00, 0x01}, []string{"push", "pop"})
+	if err != nil {
+		log.Fatal(err)
+	}
 	fmt.Print(src)
 	// Output:
 	// func TestQueueRepro(t *testing.T) {

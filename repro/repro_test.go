@@ -30,7 +30,7 @@ func TestReproParses(t *testing.T) {
 	if len(ops) == 0 {
 		t.Fatal("machine decoded no ops; the test would prove nothing")
 	}
-	src := repro.File("mypkg", "TestQueueRepro", "machine", data, ops)
+	src := mustFile(t, "mypkg", "TestQueueRepro", "machine", data, ops)
 
 	if _, err := parser.ParseFile(token.NewFileSet(), "repro_test.go", src, parser.AllErrors); err != nil {
 		t.Fatalf("generated source does not parse: %v\n%s", err, src)
@@ -52,14 +52,17 @@ func TestReproParses(t *testing.T) {
 // generator: quotes, backslashes, newlines, and non-UTF-8.
 func TestReproEscapesData(t *testing.T) {
 	data := []byte{0x00, '"', '\\', '\n', 0xff, 0xfe, '`'}
-	src := repro.File("p", "TestX", "m", data, nil)
+	src := mustFile(t, "p", "TestX", "m", data, nil)
 	if _, err := parser.ParseFile(token.NewFileSet(), "x_test.go", src, parser.AllErrors); err != nil {
 		t.Fatalf("generated source does not parse: %v\n%s", err, src)
 	}
 }
 
 func TestReproNoOps(t *testing.T) {
-	src := repro.Repro("TestX", "m", nil, nil)
+	src, err := repro.Source("TestX", "m", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(src, "no ops") {
 		t.Errorf("empty trace not described:\n%s", src)
 	}
@@ -107,7 +110,7 @@ var machine = fuzztape.Machine[*counter]{
 	},
 }
 `)
-	write(t, filepath.Join(dir, "repro_test.go"), repro.File("repro", "TestRepro", "machine", data, ops))
+	write(t, filepath.Join(dir, "repro_test.go"), mustFile(t, "repro", "TestRepro", "machine", data, ops))
 
 	cmd := exec.Command(goTool, "test", "./...")
 	cmd.Dir = dir
@@ -137,7 +140,7 @@ func write(t *testing.T, path, content string) {
 // comment, or the generated file does not compile.
 func TestReproMultilineOp(t *testing.T) {
 	ops := []string{"inc", "dec (panicked: first\nsecond\r\nthird)", "inc (rejected: \r)"}
-	src := repro.File("p", "TestX", "m", []byte{1}, ops)
+	src := mustFile(t, "p", "TestX", "m", []byte{1}, ops)
 	if _, err := parser.ParseFile(token.NewFileSet(), "x_test.go", src, parser.AllErrors); err != nil {
 		t.Fatalf("generated source does not parse: %v\n%s", err, src)
 	}
@@ -168,5 +171,28 @@ func TestWriteFile(t *testing.T) {
 	}
 	if _, err := os.Stat(bad); !os.IsNotExist(err) {
 		t.Errorf("WriteFile created %s on format error (stat err: %v)", bad, err)
+	}
+}
+
+func mustFile(t *testing.T, pkg, testName, machineExpr string, data []byte, ops []string) string {
+	t.Helper()
+	src, err := repro.File(pkg, testName, machineExpr, data, ops)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return src
+}
+
+// TestInvalidGo checks that arguments that do not make valid Go are an
+// error rather than unformatted source.
+func TestInvalidGo(t *testing.T) {
+	if src, err := repro.Source("TestX", "m(", nil, nil); err == nil {
+		t.Errorf("Source with machineExpr \"m(\" = %q, nil; want an error", src)
+	}
+	if src, err := repro.File("p", "Test X", "m", nil, nil); err == nil {
+		t.Errorf("File with testName \"Test X\" = %q, nil; want an error", src)
+	}
+	if err := repro.WriteFile(filepath.Join(t.TempDir(), "x_test.go"), "p", "TestX", "m(", nil, nil); err == nil {
+		t.Error("WriteFile with machineExpr \"m(\" = nil, want an error")
 	}
 }
