@@ -235,3 +235,30 @@ func TestAuditBubble(t *testing.T) {
 		t.Errorf("findings = %v, want none", findings)
 	}
 }
+
+// TestAuditBubbleLeak checks that a Bubble seed that leaves a goroutine
+// blocked fails the test, as Trace reported it, rather than crashing
+// the test binary with the panic synctest.Test raises.
+func TestAuditBubbleLeak(t *testing.T) {
+	if os.Getenv("FUZZTAPE_CANARY") == "1" {
+		m := fuzztape.Machine[int]{
+			Bubble: true,
+			Init:   func(*fuzztape.T) int { return 0 },
+			Ops: []fuzztape.Op[int]{{Name: "leak", Apply: func(*fuzztape.T, int) {
+				go func() { select {} }()
+			}}},
+		}
+		dir := t.TempDir()
+		mustWrite(t, dir, []byte{0})
+		corpus.Audit(t, m, dir)
+		t.Log("audit returned")
+		return
+	}
+	out, err := child(t, "^TestAuditBubbleLeak$")
+	if err == nil {
+		t.Fatalf("a leaking seed passed the audit; output:\n%s", out)
+	}
+	if strings.Contains(out, "panic: ") || !strings.Contains(out, "audit returned") {
+		t.Errorf("Audit did not return after a leaking seed; output:\n%s", out)
+	}
+}

@@ -148,12 +148,21 @@ func Audit[S any](t *testing.T, m fuzztape.Machine[S], dir string) []Finding {
 // decode runs data through m and returns the op sequence it decodes to,
 // one string per selected op with its outcome, so that two seeds match
 // only when they select the same ops with the same outcomes. A seed that
-// fails the machine is reported on t. A Bubble machine runs in a bubble.
+// fails the machine is reported on t. A Bubble machine runs in a bubble,
+// and a goroutine the seed leaves blocked there, which makes
+// synctest.Test panic, is reported on t like any other failure.
 func decode[S any](t *testing.T, m fuzztape.Machine[S], path string, data []byte) []string {
 	t.Helper()
 	var res fuzztape.Result
 	if m.Bubble {
-		synctest.Test(t, func(*testing.T) { res = m.Exec(data) })
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("corpus: %s fails the machine: %v", path, r)
+				}
+			}()
+			synctest.Test(t, func(*testing.T) { res = m.Exec(data) })
+		}()
 	} else {
 		res = m.Exec(data)
 	}
