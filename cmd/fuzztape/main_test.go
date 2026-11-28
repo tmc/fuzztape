@@ -250,9 +250,10 @@ func FuzzTagged(f *testing.F) {}
 	}{
 		{"", "", 0},
 		{"extra", "", 1},
-		{"", "-tags=extra", 1},      // GOFLAGS alone is enough
-		{"", "-tags extra", 1},      // space-separated -tags in GOFLAGS
-		{"extra", "-tags=other", 1}, // -tags adds to GOFLAGS, does not replace it
+		{"", "-tags=extra", 1}, // GOFLAGS alone is enough
+		{"", "-tags extra", 1}, // space-separated -tags in GOFLAGS
+		{"extra", "-tags=other", 1},
+		{"other", "-tags=extra", 0}, // -tags replaces GOFLAGS, as in go test
 	} {
 		t.Setenv("GOFLAGS", tc.goflags)
 		targets, gaps, err := discover(buildContext(tc.tags), dir)
@@ -323,7 +324,7 @@ import "testing"
 func FuzzSub(f *testing.F) {}
 `)
 	t.Chdir(dir)
-	for _, arg := range []string{"./...", "...", filepath.Join(dir, "..."), "sub/..."} {
+	for _, arg := range []string{"./...", "...", filepath.Join(dir, "..."), "sub/...", "sub/"} {
 		t.Run(arg, func(t *testing.T) {
 			targets, gaps, err := discover(buildContext(""), normalizeDir(arg))
 			if err != nil {
@@ -336,5 +337,43 @@ func FuzzSub(f *testing.F) {}
 				t.Errorf("discover(%q) targets = %v, want [FuzzSub]", arg, targets)
 			}
 		})
+	}
+}
+
+func TestNormalizeDir(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"...", "."},
+		{"./...", "."},
+		{"/...", "/"},
+		{"a/...", "a"},
+		{"a/b/...", "a/b"},
+		{"a", "a"},
+		{"a...", "a..."}, // a pattern prefix, not a directory walk
+	} {
+		if got := normalizeDir(tc.in); got != tc.want {
+			t.Errorf("normalizeDir(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestDiscoverIgnoredDirs checks that directories go ignores are not
+// walked: names beginning with "." or "_", including "_" itself.
+func TestDiscoverIgnoredDirs(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"_", "_old", ".hidden"} {
+		mkdir(t, filepath.Join(dir, name))
+		write(t, filepath.Join(dir, name, "a_test.go"), `package a
+
+import "testing"
+
+func FuzzIgnored(f *testing.F) {}
+`)
+	}
+	targets, gaps, err := discover(buildContext(""), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 0 || len(gaps) != 0 {
+		t.Errorf("targets %v, gaps %v, want nothing from ignored directories", targets, gaps)
 	}
 }

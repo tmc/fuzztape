@@ -83,8 +83,10 @@ Fixes:
     functions and multi-name parameter lists), parses space-separated
     -tags/--tags in GOFLAGS, runs go test relative to target
     directories so external paths work, normalizes trailing /...
-    package patterns, and validates subcommands and flags before
-    target discovery.
+    package patterns (including /...), lets -tags replace the tags in
+    GOFLAGS as go test does rather than adding to them, skips a
+    directory named _ as go does, and validates subcommands and flags
+    before target discovery.
 
 New:
 

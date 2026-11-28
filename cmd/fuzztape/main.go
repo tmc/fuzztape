@@ -27,7 +27,8 @@
 // import q "testing" — is found, and a *testing.F naming some other
 // local package is reported rather than counted. It honors build
 // constraints through go/build, so a file go test would not compile
-// contributes no targets; -tags adds tags, on top of any in GOFLAGS. A
+// contributes no targets; -tags replaces any tags set in GOFLAGS, as it
+// does for go test. A
 // subdirectory with its own go.mod is a different module and is not
 // walked.
 //
@@ -89,7 +90,7 @@ func main() {
 	}
 
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
-	tags := fs.String("tags", "", "comma-separated build tags, added to those in GOFLAGS")
+	tags := fs.String("tags", "", "comma-separated build tags, replacing those in GOFLAGS")
 	var fuzztime *time.Duration
 	var verbose *bool
 	if cmd == "run" {
@@ -165,16 +166,18 @@ type target struct {
 // normalizeDir strips a trailing /... (or bare ...) package pattern
 // suffix so filepath.WalkDir and cmd.Dir receive a real directory.
 func normalizeDir(dir string) string {
-	switch {
-	case dir == "..." || dir == "./...":
+	if dir == "..." {
 		return "."
-	case strings.HasSuffix(dir, "/..."):
-		return strings.TrimSuffix(dir, "/...")
-	case strings.HasSuffix(dir, string(filepath.Separator)+"..."):
-		return strings.TrimSuffix(dir, string(filepath.Separator)+"...")
-	default:
-		return dir
 	}
+	for _, sep := range []string{"/", string(filepath.Separator)} {
+		if d, ok := strings.CutSuffix(dir, sep+"..."); ok {
+			if d == "" {
+				return sep // "/..." is the root
+			}
+			return d
+		}
+	}
+	return dir
 }
 
 // discover walks dir and returns every fuzz target it finds, sorted.
@@ -195,7 +198,7 @@ func discover(ctxt *build.Context, dir string) ([]target, []string, error) {
 		if d.IsDir() {
 			name := d.Name()
 			if name == "testdata" || name == "vendor" ||
-				(len(name) > 1 && (name[0] == '.' || name[0] == '_') && path != dir) {
+				(path != dir && (name[0] == '.' || name[0] == '_')) {
 				return filepath.SkipDir
 			}
 			// A directory with its own go.mod is a different module.
@@ -326,12 +329,17 @@ func fuzzParamPkg(fn *ast.FuncDecl) string {
 }
 
 // buildContext returns the context discovery evaluates build constraints
-// in: the default one, plus the tags in GOFLAGS and then the -tags flag,
-// so that fuzztape sees the same files as a go test run in the same
-// environment.
+// in: the default one, plus the -tags flag if it is set and the tags in
+// GOFLAGS otherwise. The go command applies command-line flags after
+// GOFLAGS, so a -tags flag replaces the GOFLAGS value rather than adding
+// to it; matching that makes fuzztape see the files go test compiles.
 func buildContext(tags string) *build.Context {
 	ctxt := build.Default
-	ctxt.BuildTags = append(goflagsTags(), splitTags(tags)...)
+	if tags != "" {
+		ctxt.BuildTags = splitTags(tags)
+	} else {
+		ctxt.BuildTags = goflagsTags()
+	}
 	return &ctxt
 }
 
