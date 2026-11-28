@@ -18,10 +18,12 @@ Breaking changes:
     PhaseCheck and PhaseCleanup replace Init, Apply, Check and Cleanup.
 
   - Package trace is renamed to repro, trace.Write is renamed to
-    repro.WriteFile, and trace.Repro is renamed to repro.Source.
-    repro.Source and repro.File return (string, error), with an error
-    when the arguments do not make valid Go; they used to return the
-    unformatted source.
+    repro.WriteFile, and trace.Repro is renamed to repro.Source. The
+    three take a repro.Test, with named fields for the package, test
+    name, machine expression, data and ops, in place of five or six
+    positional arguments. repro.Source and repro.File return (string,
+    error), with an error when the test does not make valid Go; they
+    used to return the unformatted source.
 
   - corpus.WriteFile is renamed to corpus.Save.
 

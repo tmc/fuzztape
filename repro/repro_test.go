@@ -30,7 +30,7 @@ func TestReproParses(t *testing.T) {
 	if len(ops) == 0 {
 		t.Fatal("machine decoded no ops; the test would prove nothing")
 	}
-	src := mustFile(t, "mypkg", "TestQueueRepro", "machine", data, ops)
+	src := mustFile(t, repro.Test{Package: "mypkg", Name: "TestQueueRepro", Machine: "machine", Data: data, Ops: ops})
 
 	if _, err := parser.ParseFile(token.NewFileSet(), "repro_test.go", src, parser.AllErrors); err != nil {
 		t.Fatalf("generated source does not parse: %v\n%s", err, src)
@@ -52,14 +52,14 @@ func TestReproParses(t *testing.T) {
 // generator: quotes, backslashes, newlines, and non-UTF-8.
 func TestReproEscapesData(t *testing.T) {
 	data := []byte{0x00, '"', '\\', '\n', 0xff, 0xfe, '`'}
-	src := mustFile(t, "p", "TestX", "m", data, nil)
+	src := mustFile(t, repro.Test{Package: "p", Name: "TestX", Machine: "m", Data: data})
 	if _, err := parser.ParseFile(token.NewFileSet(), "x_test.go", src, parser.AllErrors); err != nil {
 		t.Fatalf("generated source does not parse: %v\n%s", err, src)
 	}
 }
 
 func TestReproNoOps(t *testing.T) {
-	src, err := repro.Source("TestX", "m", nil, nil)
+	src, err := repro.Source(repro.Test{Name: "TestX", Machine: "m"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ var machine = fuzztape.Machine[*counter]{
 	},
 }
 `)
-	write(t, filepath.Join(dir, "repro_test.go"), mustFile(t, "repro", "TestRepro", "machine", data, ops))
+	write(t, filepath.Join(dir, "repro_test.go"), mustFile(t, repro.Test{Package: "repro", Name: "TestRepro", Machine: "machine", Data: data, Ops: ops}))
 
 	cmd := exec.Command(goTool, "test", "./...")
 	cmd.Dir = dir
@@ -140,7 +140,7 @@ func write(t *testing.T, path, content string) {
 // comment, or the generated file does not compile.
 func TestReproMultilineOp(t *testing.T) {
 	ops := []string{"inc", "dec (panicked: first\nsecond\r\nthird)", "inc (rejected: \r)"}
-	src := mustFile(t, "p", "TestX", "m", []byte{1}, ops)
+	src := mustFile(t, repro.Test{Package: "p", Name: "TestX", Machine: "m", Data: []byte{1}, Ops: ops})
 	if _, err := parser.ParseFile(token.NewFileSet(), "x_test.go", src, parser.AllErrors); err != nil {
 		t.Fatalf("generated source does not parse: %v\n%s", err, src)
 	}
@@ -154,7 +154,7 @@ func TestReproMultilineOp(t *testing.T) {
 func TestWriteFile(t *testing.T) {
 	dir := t.TempDir()
 	good := filepath.Join(dir, "good_test.go")
-	if err := repro.WriteFile(good, "p", "TestGood", "m", []byte{1}, []string{"inc"}); err != nil {
+	if err := repro.WriteFile(good, repro.Test{Package: "p", Name: "TestGood", Machine: "m", Data: []byte{1}, Ops: []string{"inc"}}); err != nil {
 		t.Fatalf("WriteFile valid: %v", err)
 	}
 	b, err := os.ReadFile(good)
@@ -166,7 +166,7 @@ func TestWriteFile(t *testing.T) {
 	}
 
 	bad := filepath.Join(dir, "bad_test.go")
-	if err := repro.WriteFile(bad, "p", "not a valid func", "m", []byte{1}, nil); err == nil {
+	if err := repro.WriteFile(bad, repro.Test{Package: "p", Name: "not a valid func", Machine: "m", Data: []byte{1}}); err == nil {
 		t.Fatal("WriteFile accepted invalid Go identifier")
 	}
 	if _, err := os.Stat(bad); !os.IsNotExist(err) {
@@ -174,9 +174,9 @@ func TestWriteFile(t *testing.T) {
 	}
 }
 
-func mustFile(t *testing.T, pkg, testName, machineExpr string, data []byte, ops []string) string {
+func mustFile(t *testing.T, test repro.Test) string {
 	t.Helper()
-	src, err := repro.File(pkg, testName, machineExpr, data, ops)
+	src, err := repro.File(test)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,14 +186,14 @@ func mustFile(t *testing.T, pkg, testName, machineExpr string, data []byte, ops 
 // TestInvalidGo checks that arguments that do not make valid Go are an
 // error rather than unformatted source.
 func TestInvalidGo(t *testing.T) {
-	if src, err := repro.Source("TestX", "m(", nil, nil); err == nil {
-		t.Errorf("Source with machineExpr \"m(\" = %q, nil; want an error", src)
+	if src, err := repro.Source(repro.Test{Name: "TestX", Machine: "m("}); err == nil {
+		t.Errorf("Source with Machine \"m(\" = %q, nil; want an error", src)
 	}
-	if src, err := repro.File("p", "Test X", "m", nil, nil); err == nil {
-		t.Errorf("File with testName \"Test X\" = %q, nil; want an error", src)
+	if src, err := repro.File(repro.Test{Package: "p", Name: "Test X", Machine: "m"}); err == nil {
+		t.Errorf("File with Name \"Test X\" = %q, nil; want an error", src)
 	}
-	if err := repro.WriteFile(filepath.Join(t.TempDir(), "x_test.go"), "p", "TestX", "m(", nil, nil); err == nil {
-		t.Error("WriteFile with machineExpr \"m(\" = nil, want an error")
+	if err := repro.WriteFile(filepath.Join(t.TempDir(), "x_test.go"), repro.Test{Package: "p", Name: "TestX", Machine: "m("}); err == nil {
+		t.Error("WriteFile with Machine \"m(\" = nil, want an error")
 	}
 }
 

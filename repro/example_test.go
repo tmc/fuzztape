@@ -12,7 +12,12 @@ import (
 // Source formats a failing input and its decoded op trace as a
 // standalone regression test.
 func ExampleSource() {
-	src, err := repro.Source("TestQueueRepro", "queueMachine", []byte{0x00, 0x01}, []string{"push", "pop"})
+	src, err := repro.Source(repro.Test{
+		Name:    "TestQueueRepro",
+		Machine: "queueMachine",
+		Data:    []byte{0x00, 0x01},
+		Ops:     []string{"push", "pop"},
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -36,7 +41,13 @@ func ExampleWriteFile() {
 	defer os.RemoveAll(dir)
 
 	path := filepath.Join(dir, "repro_test.go")
-	if err := repro.WriteFile(path, "queue_test", "TestQueueRepro", "queueMachine", []byte{0x00}, []string{"push"}); err != nil {
+	if err := repro.WriteFile(path, repro.Test{
+		Package: "queue_test",
+		Name:    "TestQueueRepro",
+		Machine: "queueMachine",
+		Data:    []byte{0x00},
+		Ops:     []string{"push"},
+	}); err != nil {
 		log.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
