@@ -114,7 +114,10 @@ func (l *Ledger) imbalance() string {
 	}
 	slices.Sort(leaked)
 	b := strings.Builder{}
-	b.WriteString(strings.Join(leaked, ", "))
+	if len(leaked) > 0 {
+		b.WriteString("resources outstanding at end of sequence: ")
+		b.WriteString(strings.Join(leaked, ", "))
+	}
 	if len(l.unmatched) > 0 {
 		if b.Len() > 0 {
 			b.WriteString("; ")
@@ -124,10 +127,7 @@ func (l *Ledger) imbalance() string {
 		b.WriteString("released without acquiring: ")
 		b.WriteString(strings.Join(slices.Compact(unmatched), ", "))
 	}
-	if b.Len() == 0 {
-		return ""
-	}
-	return "resources outstanding at end of sequence: " + b.String()
+	return b.String()
 }
 
 // Alloc registers a check that runs when the sequence ends and fails if

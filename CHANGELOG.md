@@ -87,6 +87,9 @@ Fixes:
   - Machine.Exec returns no Splits for a machine that fails validation,
     instead of [0].
 
+  - budget.Ledger reports a release without an acquire on its own,
+    without the "resources outstanding" prefix that implied a leak.
+
   - cmd/fuzztape forwards -tags to go test, matches cmd/go's Fuzz
     target naming rules (rejecting lowercase after Fuzz, generic
     functions and multi-name parameter lists), parses space-separated

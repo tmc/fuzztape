@@ -105,6 +105,9 @@ func TestLedgerUnmatchedRelease(t *testing.T) {
 	if !strings.Contains(fake.msg, "released without acquiring") {
 		t.Errorf("message = %q, want it to report the unmatched release", fake.msg)
 	}
+	if strings.Contains(fake.msg, "outstanding") {
+		t.Errorf("message = %q, want no claim of outstanding resources when none are", fake.msg)
+	}
 }
 
 // TestAllocCatchesUnboundedAllocation covers the decoder bug class: a
