@@ -84,6 +84,9 @@ Fixes:
     under a module path other than github.com/tmc/fuzztape, such as a
     fork.
 
+  - Machine.Exec returns no Splits for a machine that fails validation,
+    instead of [0].
+
   - cmd/fuzztape forwards -tags to go test, matches cmd/go's Fuzz
     target naming rules (rejecting lowercase after Fuzz, generic
     functions and multi-name parameter lists), parses space-separated

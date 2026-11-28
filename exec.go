@@ -477,6 +477,10 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		e.phase, e.op = phase, op
 		e.mu.Unlock()
 	}()
+	if err := m.validate(); err != nil {
+		e.Errorf("%s", err)
+		return
+	}
 	if splits != nil {
 		// The terminal offset is recorded only when the sequence ended
 		// without running off the end of the input. If the tape ran
@@ -491,10 +495,6 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 				*splits = append(*splits, t.Pos())
 			}
 		}()
-	}
-	if err := m.validate(); err != nil {
-		e.Errorf("%s", err)
-		return
 	}
 	t.record = func(args string) {
 		e.mu.Lock()

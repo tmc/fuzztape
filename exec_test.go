@@ -559,6 +559,9 @@ func TestExecValidation(t *testing.T) {
 			if !strings.Contains(res.Failure.Message, tc.want) {
 				t.Errorf("Failure.Message = %q, want substring %q", res.Failure.Message, tc.want)
 			}
+			if len(res.Splits) != 0 {
+				t.Errorf("Splits = %v, want none for a machine that never ran", res.Splits)
+			}
 		})
 	}
 }
