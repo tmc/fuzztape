@@ -43,12 +43,12 @@ import (
 const maxOps = 64
 
 // An Op is one recorded operation: its arguments, its result, and the
-// interval over which it ran. Obtain an Op from [History.Start] and do
-// not modify its fields directly.
+// interval over which it ran. Obtain an Op from [History.Start] and end
+// it with [Op.Done].
 type Op[I, O any] struct {
-	Name string
-	In   I
-	Out  O
+	name string
+	in   I
+	out  O
 
 	h          *History[I, O]
 	start, end int
@@ -74,7 +74,7 @@ type History[I, O any] struct {
 func (h *History[I, O]) Start(name string, in I) *Op[I, O] {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	op := &Op[I, O]{Name: name, In: in, h: h, start: h.clock, end: math.MaxInt}
+	op := &Op[I, O]{name: name, in: in, h: h, start: h.clock, end: math.MaxInt}
 	h.clock++
 	h.ops = append(h.ops, op)
 	return op
@@ -92,7 +92,7 @@ func (op *Op[I, O]) Done(out O) {
 	if !op.pending() {
 		panic("linear: Done called more than once on the same Op")
 	}
-	op.Out = out
+	op.out = out
 	op.end = op.h.clock
 	op.h.clock++
 }
@@ -133,10 +133,10 @@ func formatOps[I, O any](ops []Op[I, O]) string {
 			b.WriteByte('\n')
 		}
 		if op.pending() {
-			fmt.Fprintf(&b, "\t[%d, pending) %s(%+v)", op.start, op.Name, op.In)
+			fmt.Fprintf(&b, "\t[%d, pending) %s(%+v)", op.start, op.name, op.in)
 			continue
 		}
-		fmt.Fprintf(&b, "\t[%d, %d) %s(%+v) = %+v", op.start, op.end, op.Name, op.In, op.Out)
+		fmt.Fprintf(&b, "\t[%d, %d) %s(%+v) = %+v", op.start, op.end, op.name, op.in, op.out)
 	}
 	return b.String()
 }
@@ -220,8 +220,8 @@ func search[S comparable, I, O any](ops []Op[I, O], mask uint64, state S, step S
 			continue
 		}
 		rest := mask &^ (1 << i)
-		*order = append(*order, op.Name)
-		if next, ok := step(state, op.In, op.Out); ok && search(ops, rest, next, step, seen, order) {
+		*order = append(*order, op.name)
+		if next, ok := step(state, op.in, op.out); ok && search(ops, rest, next, step, seen, order) {
 			return true
 		}
 		// A pending operation was never observed to return, so the

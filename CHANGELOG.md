@@ -40,6 +40,10 @@ Breaking changes:
     and the model then does not run. Add a leading *fuzztape.T
     parameter (or _) to existing callbacks.
 
+  - linear.Op's Name, In and Out fields are unexported. An Op is a
+    handle from History.Start that is ended with Done; nothing outside
+    the package needs to read or set them.
+
   - (*linear.Op).Done no longer takes a *linear.History parameter. Each
     Op is bound to the History that created it via History.Start, and
     Op.Done(out) panics if called on an unstarted Op or more than once.
