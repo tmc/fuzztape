@@ -23,8 +23,8 @@ func TestCrossAgainstSplits(t *testing.T) {
 	// payload bytes).
 	a := []byte{1, 2, 3}
 	b := append([]byte{0xff}, bytes.Repeat([]byte{0xee}, 8)...)
-	aSplits := counter.Splits(t, a)
-	bSplits := counter.Splits(t, b)
+	aSplits := counter.Exec(a).Splits
+	bSplits := counter.Exec(b).Splits
 	if want := []int{0, 1, 2, 3}; !equal(aSplits, want) {
 		t.Fatalf("Splits(a) = %v, want %v", aSplits, want)
 	}
@@ -75,7 +75,7 @@ func TestCrossDedup(t *testing.T) {
 	// Identical inputs: every crossover of x with itself at matching
 	// boundaries collapses; no duplicates may survive.
 	x := []byte{1, 2}
-	xs := counter.Splits(t, x)
+	xs := counter.Exec(x).Splits
 	got := splice.Cross(x, xs, x, xs)
 	seen := map[string]bool{}
 	for _, g := range got {
@@ -88,7 +88,7 @@ func TestCrossDedup(t *testing.T) {
 
 func TestDelete(t *testing.T) {
 	data := []byte{1, 2, 3}
-	splits := counter.Splits(t, data)
+	splits := counter.Exec(data).Splits
 	if got := splice.Delete(data, splits, 1, 2); !bytes.Equal(got, []byte{1, 3}) {
 		t.Errorf("Delete(1, 2) = %x, want 0103", got)
 	}
@@ -102,7 +102,7 @@ func TestDelete(t *testing.T) {
 
 func TestDeleteInvalidRangePanics(t *testing.T) {
 	data := []byte{1, 2, 3}
-	splits := counter.Splits(t, data) // [0, 1, 2, 3]
+	splits := counter.Exec(data).Splits // [0, 1, 2, 3]
 	for _, tc := range []struct {
 		name string
 		i, j int
@@ -134,7 +134,7 @@ func TestSplitsNoPhantomBoundary(t *testing.T) {
 				Apply: func(t *fuzztape.T, n *int) {}},
 		},
 	}
-	splits := gated.Splits(t, []byte{1, 2, 3})
+	splits := gated.Exec([]byte{1, 2, 3}).Splits
 	if want := []int{0}; !equal(splits, want) {
 		t.Errorf("Splits with no enabled ops = %v, want %v", splits, want)
 	}

@@ -87,8 +87,8 @@ func TestWrapPreservesEncoding(t *testing.T) {
 	}
 	wrapped, _ := stats.Wrap(ops)
 	data := []byte{4, 9, 9, 9, 9, 9, 9, 9, 9, 4, 1, 0, 2, 3}
-	plain := build(ops).Splits(t, data)
-	instr := build(wrapped).Splits(t, data)
+	plain := build(ops).Exec(data).Splits
+	instr := build(wrapped).Exec(data).Splits
 	if len(plain) != len(instr) {
 		t.Fatalf("splits diverge: %v vs %v", plain, instr)
 	}

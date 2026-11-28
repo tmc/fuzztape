@@ -196,7 +196,7 @@ func panicSite() string {
 //
 // Splits holds the tape offsets at which the decoded ops begin, plus a
 // terminal offset past the last byte consumed when the sequence ended
-// without reading past the end of the input (matching [Machine.Splits]).
+// without reading past the end of the input.
 type Result struct {
 	Records []Record
 	Splits  []int

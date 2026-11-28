@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Deprecated:
+
+  - Machine.Trace and Machine.Splits are deprecated in favor of
+    Machine.Exec, whose Result carries the same op names (Records) and
+    offsets (Splits). Call Exec inside synctest.Test for a Bubble
+    machine. They will be removed in v0.5.0.
+
 Breaking changes:
 
   - T.Reject is renamed to T.Rejectf to match Go's Printf-style naming

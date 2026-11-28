@@ -103,7 +103,7 @@ func OpOver[S, E any](name string, candidates func(s S) []E, apply func(t *T, s 
 type Machine[S any] struct {
 	// Init returns a fresh system under test. It may draw from the
 	// tape to vary the starting state; those draws precede the first
-	// op's, and [Machine.Splits] accounts for them.
+	// op's, and [Result.Splits] accounts for them.
 	Init func(t *T) S
 	// Ops is the operation set. It must be non-empty, and its order
 	// is part of the corpus encoding: reordering ops changes how
@@ -363,11 +363,16 @@ func (m Machine[S]) Replay(t *testing.T, data []byte) bool {
 // decoded meaning of an input: the same thing a failing case logs,
 // available without failing.
 //
-// The replay applies the sequence for real, as [Machine.Splits] does,
+// The replay applies the sequence for real, as [Machine.Exec] does,
 // and reports on a subtest of t if the input fails the machine. An op
 // that panics is reported and marked in the trace, not swallowed: an
 // input that crashes the machine is the most broken thing a corpus can
 // hold, and a trace that hid it would report it as decoding to nothing.
+//
+// Deprecated: Use [Machine.Exec] and the Name, Outcome and Reason of
+// its Records. For a Bubble machine, call Exec inside a bubble:
+// synctest.Test(t, func(*testing.T) { res = m.Exec(data) }). Trace will
+// be removed in v0.5.0.
 func (m Machine[S]) Trace(t *testing.T, data []byte) []string {
 	var applied []string
 	t.Run("trace", func(t *testing.T) {
@@ -413,6 +418,11 @@ func (m Machine[S]) runOpsMaybeBubbled(t *testing.T, data []byte, applied *[]str
 // itself from zeros past the end and there is no trailing offset:
 // appending bytes there would be read by that operation rather than
 // starting a new one, so it is not a boundary a caller can graft onto.
+//
+// Deprecated: Use [Result.Splits] from [Machine.Exec], which holds the
+// same offsets. For a Bubble machine, call Exec inside a bubble:
+// synctest.Test(t, func(*testing.T) { res = m.Exec(data) }). Splits
+// will be removed in v0.5.0.
 func (m Machine[S]) Splits(t *testing.T, data []byte) []int {
 	var splits []int
 	t.Run("splits", func(t *testing.T) { m.runTape(t, data, false, &splits, nil, nil) })

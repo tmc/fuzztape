@@ -26,7 +26,7 @@ var machine = fuzztape.Machine[*counter]{
 
 func TestReproParses(t *testing.T) {
 	data := []byte{0x00, 0x01, 0xff, '"', '\\', '\n'}
-	ops := machine.Trace(t, data)
+	ops := opNames(machine.Exec(data))
 	if len(ops) == 0 {
 		t.Fatal("machine decoded no ops; the test would prove nothing")
 	}
@@ -85,7 +85,7 @@ func TestGeneratedFileCompilesAndRuns(t *testing.T) {
 	}
 
 	data := []byte{0x00, 0x01, 0x02, 0x00}
-	ops := machine.Trace(t, data)
+	ops := opNames(machine.Exec(data))
 	dir := t.TempDir()
 
 	// The generated test needs a machine to replay against, so the
@@ -195,4 +195,13 @@ func TestInvalidGo(t *testing.T) {
 	if err := repro.WriteFile(filepath.Join(t.TempDir(), "x_test.go"), "p", "TestX", "m(", nil, nil); err == nil {
 		t.Error("WriteFile with machineExpr \"m(\" = nil, want an error")
 	}
+}
+
+// opNames returns the names of the ops res selected.
+func opNames(res fuzztape.Result) []string {
+	names := make([]string, len(res.Records))
+	for i, r := range res.Records {
+		names[i] = r.Name
+	}
+	return names
 }

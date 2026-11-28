@@ -4,9 +4,8 @@
 // The byte-level mutator inside go test -fuzz cannot do semantic
 // crossover — take the setup from one interesting input and the
 // trigger from another — because it does not know where operations
-// begin. Machine.Exec recovers those offsets in Result.Splits (and
-// Machine.Splits does the same under a *testing.T); this package
-// combines inputs at them. Seed the results with f.Add:
+// begin. Machine.Exec recovers those offsets in Result.Splits; this
+// package combines inputs at them. Seed the results with f.Add:
 //
 //	func FuzzQueue(f *testing.F) {
 //		for _, s := range splice.Cross(a, machine.Exec(a).Splits, b, machine.Exec(b).Splits) {
@@ -28,7 +27,7 @@ import (
 
 // Cross returns every crossover of a and b: for each op boundary i of
 // a and j of b, the input a[:i] + b[j:]. Splits come from
-// Result.Splits (from Machine.Exec) or Machine.Splits; a terminal offset
+// Result.Splits (from Machine.Exec); a terminal offset
 // is included only when the sequence ended cleanly rather than running
 // out mid-op, so Cross only grafts onto genuine op boundaries.
 // Degenerate combinations — empty, all of a, all of b — are omitted, as

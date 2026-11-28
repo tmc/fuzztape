@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/tmc/fuzztape"
 	"github.com/tmc/fuzztape/sched"
@@ -302,9 +303,9 @@ func replay(t *testing.T, input []byte) (schedule string, balance int) {
 		a = init(ft)
 		return a
 	}
-	// Splits replays one input against a fresh system, which is the
-	// exported way to run exactly one input.
-	m.Splits(t, input)
+	// Exec replays one input against a fresh system; sched needs the
+	// bubble the caller provides.
+	synctest.Test(t, func(*testing.T) { m.Exec(input) })
 	return schedule, balance
 }
 

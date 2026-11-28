@@ -107,7 +107,7 @@ testing nothing.
   - sched makes goroutine interleaving a tape decision, so a race
     reproduces from its corpus file and shrinks.
   - splice builds seeds by crossing corpus inputs at the operation
-    boundaries [Machine.Splits] recovers.
+    boundaries [Result.Splits] records.
   - stats counts how often each op actually runs, turning a machine
     that has silently stopped exercising an operation into a visible
     gap.
