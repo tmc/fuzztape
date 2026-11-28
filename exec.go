@@ -108,8 +108,8 @@ func (f *Failure) Error() string {
 //
 // This is a heuristic. Two genuinely different bugs reported through
 // one shared helper — a table-driven checker that reports every
-// mismatch with the same format — are indistinguishable to it, and
-// shrinking may cross from one to the other. It is strictly better than
+// mismatch with the same format — are indistinguishable to it unless the
+// helper calls [T.Helper], and shrinking may cross from one to the other. It is strictly better than
 // accepting any failure at all, which is what Go's own minimizer does
 // (internal/fuzz/worker.go accepts a candidate if it returns an error
 // when one was expected, whatever the error).
@@ -122,7 +122,7 @@ func (f *Failure) sameAs(g *Failure) bool {
 
 // callsite returns the file:line that reported a failure: the first
 // frame below the execution's Errorf or Fatalf that is not one of this
-// package's reporting entry points.
+// package's reporting entry points and for which helper reports false.
 //
 // A fixed skip count cannot find it, because the path from T.Errorf and
 // the path from an internal report are different depths. Skipping every
@@ -130,13 +130,13 @@ func (f *Failure) sameAs(g *Failure) bool {
 // own tests would then resolve to somewhere inside testing. So the rule
 // names the functions that forward a report and stops at whatever
 // called them.
-func callsite() string {
+func callsite(helper func(name string) bool) string {
 	var pcs [16]uintptr
 	n := runtime.Callers(2, pcs[:])
 	frames := runtime.CallersFrames(pcs[:n])
 	for {
 		f, more := frames.Next()
-		if !forwardsReports(f.Function) {
+		if !forwardsReports(f.Function) && !helper(f.Function) {
 			return fmt.Sprintf("%s:%d", f.File, f.Line)
 		}
 		if !more {
@@ -283,6 +283,25 @@ type execution[S any] struct {
 	// note is the trailing history line for a panic raised outside an
 	// op, which has no record of its own to carry it.
 	note string
+	// helpers holds the names of the functions marked by T.Helper.
+	helpers map[string]bool
+}
+
+// markHelper records that the function named name is a helper, whose
+// frames callsite skips.
+func (e *execution[S]) markHelper(name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.helpers == nil {
+		e.helpers = make(map[string]bool)
+	}
+	e.helpers[name] = true
+}
+
+func (e *execution[S]) isHelper(name string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.helpers[name]
 }
 
 // fail records a failure raised at site against the current phase without
@@ -309,7 +328,7 @@ func (e *execution[S]) Errorf(format string, args ...any) {
 	if tb := e.testingTB(); tb != nil {
 		tb.Helper()
 	}
-	e.fail(callsite(), format, args...)
+	e.fail(callsite(e.isHelper), format, args...)
 	e.reporter.Errorf(format, args...)
 }
 
@@ -317,7 +336,7 @@ func (e *execution[S]) Fatalf(format string, args ...any) {
 	if tb := e.testingTB(); tb != nil {
 		tb.Helper()
 	}
-	e.fail(callsite(), format, args...)
+	e.fail(callsite(e.isHelper), format, args...)
 	e.reporter.Fatalf(format, args...)
 }
 

@@ -2,6 +2,7 @@ package fuzztape
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"testing"
 )
@@ -150,10 +151,22 @@ func (t *T) Logf(format string, args ...any) {
 	t.report.Logf(format, args...)
 }
 
-// Helper marks the calling function as a test helper.
+// Helper marks the calling function as a helper. A failure reported
+// inside a helper is attributed to the helper's caller in the identity
+// that shrinking preserves, so two ops that fail through one shared
+// assertion helper are not mistaken for the same failure.
+//
+// Helper does not change the file:line go test prints, which stays
+// inside the helper: testing.TB.Helper marks only the function that
+// calls it, and that would be this method, not the helper.
 func (t *T) Helper() {
-	if tb := t.report.testingTB(); tb != nil {
-		tb.Helper()
+	var pc [1]uintptr
+	if runtime.Callers(2, pc[:]) == 0 {
+		return
+	}
+	f, _ := runtime.CallersFrames(pc[:]).Next()
+	if h, ok := t.report.(interface{ markHelper(string) }); ok {
+		h.markHelper(f.Function)
 	}
 }
 

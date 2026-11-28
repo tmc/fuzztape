@@ -616,3 +616,35 @@ func TestExecBubble(t *testing.T) {
 		t.Errorf("Exec in a bubble ran %d ops, want 2", len(res.Records))
 	}
 }
+
+// TestHelperSite checks that a failure reported inside a function marked
+// with T.Helper is attributed to the helper's caller, so that the same
+// helper failing from two ops gives two distinct failures.
+func TestHelperSite(t *testing.T) {
+	check := func(t *T, marked bool) {
+		if marked {
+			t.Helper()
+		}
+		t.Errorf("mismatch")
+	}
+	site := func(marked bool, op int) string {
+		m := Machine[int]{
+			Init: func(*T) int { return 0 },
+			Ops: []Op[int]{
+				{Name: "a", Apply: func(t *T, _ int) { check(t, marked) }},
+				{Name: "b", Apply: func(t *T, _ int) { check(t, marked) }},
+			},
+		}
+		f := m.Exec([]byte{byte(op)}).Failure
+		if f == nil {
+			t.Fatalf("op %d: no failure", op)
+		}
+		return f.site
+	}
+	if a, b := site(false, 0), site(false, 1); a != b {
+		t.Errorf("unmarked helper: sites %q and %q differ, want both inside the helper", a, b)
+	}
+	if a, b := site(true, 0), site(true, 1); a == b {
+		t.Errorf("marked helper: both ops report site %q, want each op's call", a)
+	}
+}

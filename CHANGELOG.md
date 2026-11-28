@@ -74,6 +74,12 @@ Fixes:
     exit panic is recorded as a PhaseCleanup failure, so shrinking can
     tell it apart from a passing input.
 
+  - T.Helper marks its caller for fuzztape's own failure identity, so
+    a failure inside a shared assertion helper is attributed to the op
+    that called it when shrinking. Previously it forwarded to
+    testing.TB.Helper, which marked T.Helper itself and had no effect.
+    The file:line go test prints is still inside the helper.
+
   - Failure sites are attributed correctly when the package is built
     under a module path other than github.com/tmc/fuzztape, such as a
     fork.
