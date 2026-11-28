@@ -97,6 +97,27 @@ func (r *Report) Log(t interface{ Logf(string, ...any) }) {
 	}
 }
 
+// Check logs the counts as [Report.Log] does and then fails t with
+// Errorf if any op was never applied. It is the usual end of a Run that
+// wants every op exercised:
+//
+//	ops, report := stats.Wrap(m.Ops)
+//	m.Ops = ops
+//	m.Run(t, 2000)
+//	report.Check(t)
+func (r *Report) Check(t interface {
+	Logf(string, ...any)
+	Errorf(string, ...any)
+}) {
+	if h, ok := t.(interface{ Helper() }); ok {
+		h.Helper()
+	}
+	r.Log(t)
+	if missing := r.Missing(); len(missing) > 0 {
+		t.Errorf("stats: ops never applied: %s", strings.Join(missing, ", "))
+	}
+}
+
 // String returns the counts as a single line, for logs outside testing.
 func (r *Report) String() string {
 	r.mu.Lock()

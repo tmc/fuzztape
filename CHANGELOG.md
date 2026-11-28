@@ -108,6 +108,10 @@ Fixes:
 
 New:
 
+  - (*stats.Report).Check logs the counts and fails the test if any op
+    was never applied, replacing the Log-then-Missing block machines
+    repeat after Run.
+
   - Op.WithWeight returns a copy of an op with its Weight set, for ops
     from constructors such as sched.StepOp and the faults ops.
     fuzztape.Pick accepts anything with an IntN method, so an op can

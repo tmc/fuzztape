@@ -137,3 +137,32 @@ func TestLogHelperAndLock(t *testing.T) {
 		t.Errorf("lines = %q, want one line flagging inc as never applied", l.lines)
 	}
 }
+
+// checker records Logf and Errorf calls.
+type checker struct{ logs, errs []string }
+
+func (c *checker) Logf(format string, args ...any) {
+	c.logs = append(c.logs, fmt.Sprintf(format, args...))
+}
+func (c *checker) Errorf(format string, args ...any) {
+	c.errs = append(c.errs, fmt.Sprintf(format, args...))
+}
+
+func TestCheck(t *testing.T) {
+	ops, r := stats.Wrap([]fuzztape.Op[*int]{
+		{Name: "inc", Apply: func(t *fuzztape.T, n *int) { *n++ }},
+		{Name: "full", Apply: func(t *fuzztape.T, n *int) { t.Rejectf("full") }},
+	})
+	m := fuzztape.Machine[*int]{Init: func(*fuzztape.T) *int { return new(int) }, Ops: ops}
+	for b := range 4 {
+		m.Exec([]byte{byte(b), byte(b)})
+	}
+	var c checker
+	r.Check(&c)
+	if len(c.logs) != 2 {
+		t.Errorf("Check logged %d lines, want one per op: %q", len(c.logs), c.logs)
+	}
+	if len(c.errs) != 1 || c.errs[0] != "stats: ops never applied: full" {
+		t.Errorf("Check errors = %q, want one naming full", c.errs)
+	}
+}
