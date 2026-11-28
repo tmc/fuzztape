@@ -191,15 +191,18 @@ Reset == n > 0 /\ n' = 0
 ====`
 
 // counterAction maps a counter event to its action in counterSpec.
-func counterAction(e history.Event) (string, []any) {
+func counterAction(e history.Event) (string, []any, error) {
 	switch e.Op {
 	case "add":
-		v, _ := strconv.Atoi(e.Args)
-		return "Add", []any{v}
+		v, err := strconv.Atoi(e.Args)
+		if err != nil {
+			return "", nil, err
+		}
+		return "Add", []any{v}, nil
 	case "reset":
-		return "Reset", nil
+		return "Reset", nil, nil
 	}
-	return "", nil
+	return "", nil, nil
 }
 
 func TestCheck(t *testing.T) {
@@ -224,6 +227,7 @@ func TestCheck(t *testing.T) {
 		{"seq counts stutters", "Init", []history.Event{ev(1, "reset", "", "rejected"), ev(2, "reset", "", "applied")}, "event 2 (reset): step 1: Reset"},
 		{"failed is checked", "Init", []history.Event{ev(1, "reset", "", "failed")}, "event 1 (reset): step 1: Reset"},
 		{"bad init", "Nope", nil, "history: "},
+		{"bad args", "Init", []history.Event{ev(1, "add", "x", "applied")}, `event 1 (add): strconv.Atoi: parsing "x"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

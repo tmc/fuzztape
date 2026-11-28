@@ -166,7 +166,8 @@ func Read(r io.Reader) ([]Event, error) {
 // Check reports whether events are a behavior of spec. The behavior
 // starts in a state satisfying the predicate init, and each event must
 // be a step of the action that action maps it to, called with the
-// returned arguments.
+// returned arguments. An error from action, such as Args that do not
+// parse, ends the check and is returned wrapped.
 //
 // No variable is observed: spec computes every one of them from its
 // own actions, so Check verifies the order and arguments of the ops,
@@ -178,7 +179,7 @@ func Read(r io.Reader) ([]Event, error) {
 // event still ran, so it is checked like an applied one. The error for
 // a step spec does not allow wraps the [*tlaplus.StepError] and names
 // the event's sequence number.
-func Check(spec *tlaplus.Spec, init string, events []Event, action func(Event) (name string, args []any)) error {
+func Check(spec *tlaplus.Spec, init string, events []Event, action func(Event) (name string, args []any, err error)) error {
 	tr, err := spec.Start(init, tlaplus.State{})
 	if err != nil {
 		return fmt.Errorf("history: %w", err)
@@ -187,7 +188,10 @@ func Check(spec *tlaplus.Spec, init string, events []Event, action func(Event) (
 		if e.Outcome == "rejected" {
 			continue
 		}
-		name, args := action(e)
+		name, args, err := action(e)
+		if err != nil {
+			return fmt.Errorf("history: event %d (%s): %w", e.Seq, e.Op, err)
+		}
 		if name == "" {
 			continue
 		}

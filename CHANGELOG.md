@@ -111,7 +111,8 @@ New:
   - history.Check checks a recorded history against a TLA+
     specification in Go, without TLC: each applied or failed event
     must be a step of the action it maps to, and rejected events are
-    stutters.
+    stutters. The function mapping an event to its action returns an
+    error, so Args that do not parse fail the check.
 
   - (*Failure).Error implements the error interface.
 
