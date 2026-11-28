@@ -90,6 +90,9 @@ Fixes:
   - budget.Ledger reports a release without an acquire on its own,
     without the "resources outstanding" prefix that implied a leak.
 
+  - (*stats.Report).Log marks itself a helper and no longer holds the
+    report lock while calling Logf.
+
   - cmd/fuzztape forwards -tags to go test, matches cmd/go's Fuzz
     target naming rules (rejecting lowercase after Fuzz, generic
     functions and multi-name parameter lists), parses space-separated

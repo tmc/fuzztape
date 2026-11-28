@@ -1,8 +1,10 @@
 package stats_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tmc/fuzztape"
 	"github.com/tmc/fuzztape/stats"
@@ -102,3 +104,36 @@ var errFull = errString("full")
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+// logger records Logf lines and Helper calls. Its Logf reads the report
+// it is logging, which deadlocks if Log holds the report's lock.
+type logger struct {
+	r       *stats.Report
+	lines   []string
+	helpers int
+}
+
+func (l *logger) Helper() { l.helpers++ }
+func (l *logger) Logf(format string, args ...any) {
+	_ = l.r.String()
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+
+func TestLogHelperAndLock(t *testing.T) {
+	ops, r := stats.Wrap([]fuzztape.Op[*int]{{Name: "inc", Apply: func(t *fuzztape.T, n *int) { *n++ }}})
+	_ = ops
+	l := &logger{r: r}
+	done := make(chan struct{})
+	go func() { r.Log(l); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Log deadlocked: it holds the report's lock while calling Logf")
+	}
+	if l.helpers == 0 {
+		t.Error("Log did not call Helper")
+	}
+	if len(l.lines) != 1 || !strings.Contains(l.lines[0], "NEVER APPLIED") {
+		t.Errorf("lines = %q, want one line flagging inc as never applied", l.lines)
+	}
+}

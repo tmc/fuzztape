@@ -8,6 +8,7 @@ package stats
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -81,14 +82,18 @@ func (r *Report) Missing() []string {
 // or from a cleanup registered in Init. Both *testing.T (and
 // testing.TB) and *fuzztape.T satisfy t.
 func (r *Report) Log(t interface{ Logf(string, ...any) }) {
+	if h, ok := t.(interface{ Helper() }); ok {
+		h.Helper()
+	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	applied, rejected := slices.Clone(r.applied), slices.Clone(r.rejected)
+	r.mu.Unlock()
 	for i, name := range r.names {
 		note := ""
-		if r.applied[i] == 0 {
+		if applied[i] == 0 {
 			note = "\tNEVER APPLIED"
 		}
-		t.Logf("stats: %-20s applied %6d\trejected %6d%s", name, r.applied[i], r.rejected[i], note)
+		t.Logf("stats: %-20s applied %6d\trejected %6d%s", name, applied[i], rejected[i], note)
 	}
 }
 
