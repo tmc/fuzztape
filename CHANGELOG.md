@@ -108,6 +108,11 @@ Fixes:
 
 New:
 
+  - (*faults.ReadWriter).Reset disarms every armed fault, for a
+    machine that replaces RW between rounds. faults.ShortWriteOp with
+    no errs arms a nil error, reported as io.ErrShortWrite when the
+    write is short, instead of panicking.
+
   - history.Check checks a recorded history against a TLA+
     specification in Go, without TLC: each applied or failed event
     must be a step of the action it maps to, and rejected events are

@@ -296,3 +296,43 @@ func TestShortWriteFindsTornRecord(t *testing.T) {
 		}
 	}
 }
+
+func TestReset(t *testing.T) {
+	var buf bytes.Buffer
+	f := &faults.ReadWriter{RW: &buf}
+	f.FailRead(errInjected)
+	f.FailWrite(errInjected)
+	f.Drop(3)
+	f.ShortWrite(1, errInjected)
+	f.Reset()
+	if n, err := f.Write([]byte("abc")); n != 3 || err != nil {
+		t.Errorf("Write after Reset = %d, %v, want 3, nil", n, err)
+	}
+	if buf.String() != "abc" {
+		t.Errorf("RW got %q after Reset, want %q", buf.String(), "abc")
+	}
+	p := make([]byte, 3)
+	if n, err := f.Read(p); n != 3 || err != nil {
+		t.Errorf("Read after Reset = %d, %v, want 3, nil", n, err)
+	}
+}
+
+// TestShortWriteOpNoErrs checks that ShortWriteOp with no errors arms
+// a nil error, which a short write reports as io.ErrShortWrite.
+func TestShortWriteOpNoErrs(t *testing.T) {
+	type state struct{ rw *faults.ReadWriter }
+	var buf bytes.Buffer
+	s := &state{rw: &faults.ReadWriter{RW: &buf}}
+	op := faults.ShortWriteOp("short", func(s *state) *faults.ReadWriter { return s.rw }, 4)
+	m := fuzztape.Machine[*state]{
+		Init: func(*fuzztape.T) *state { return s },
+		Ops:  []fuzztape.Op[*state]{op},
+	}
+	if res := m.Exec([]byte{0, 1}); res.Failure != nil {
+		t.Fatalf("Exec: %v", res.Failure)
+	}
+	n, err := s.rw.Write([]byte("abcdef"))
+	if n >= 6 || !errors.Is(err, io.ErrShortWrite) {
+		t.Errorf("Write after ShortWriteOp with no errs = %d, %v, want a short write with io.ErrShortWrite", n, err)
+	}
+}

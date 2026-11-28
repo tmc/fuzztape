@@ -91,6 +91,15 @@ func (f *ReadWriter) shortWrite(p []byte, n int, err error) (int, error) {
 	return w, err
 }
 
+// Reset disarms every armed fault, so faults armed for one endpoint do
+// not carry over when RW is replaced, for example on a reconnect.
+func (f *ReadWriter) Reset() {
+	f.mu.Lock()
+	f.readErr, f.writeErr, f.drop = nil, nil, 0
+	f.short, f.shortN, f.shortErr = false, 0, nil
+	f.mu.Unlock()
+}
+
 // FailRead arms err to be returned by the next Read.
 func (f *ReadWriter) FailRead(err error) {
 	f.mu.Lock()
@@ -184,10 +193,14 @@ func DropOp[S any](name string, get func(S) *ReadWriter, max int) fuzztape.Op[S]
 // pass a prefix of 0 to max bytes of its next Write to the wrapped
 // endpoint and then return one of errs. Both the prefix length and the
 // error come off the tape, so a shrunk failure names the record that was
-// torn and where. It panics if errs is empty, max is negative, or max
-// is [math.MaxInt].
+// torn and where. With no errs the error is nil, which
+// [ReadWriter.ShortWrite] reports as [io.ErrShortWrite] when the write
+// is short and as no error when it is whole. It panics if max is
+// negative or [math.MaxInt].
 func ShortWriteOp[S any](name string, get func(S) *ReadWriter, max int, errs ...error) fuzztape.Op[S] {
-	mustErrs(errs)
+	if len(errs) == 0 {
+		errs = []error{nil}
+	}
 	if max < 0 {
 		panic("faults: ShortWriteOp with negative max")
 	}
