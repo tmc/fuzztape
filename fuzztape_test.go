@@ -2,6 +2,7 @@ package fuzztape
 
 import (
 	"bytes"
+	"flag"
 	"fmt"
 	"math"
 	"os"
@@ -927,5 +928,56 @@ func TestMachineSplitsTruncated(t *testing.T) {
 	splits := clean.Splits(t, bytes.Repeat([]byte{0xff}, 4))
 	if !slices.Equal(splits, []int{0}) {
 		t.Fatalf("Splits(ff×4) = %v, want [0] (no terminal offset: the last op was truncated)", splits)
+	}
+}
+
+// TestSeedFlagOnlyInTests checks that -fuzztape.seed is registered in a
+// test binary and not in a program that merely imports the package.
+func TestSeedFlagOnlyInTests(t *testing.T) {
+	if flag.Lookup("fuzztape.seed") == nil {
+		t.Fatal("-fuzztape.seed is not registered in a test binary")
+	}
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no go tool in PATH")
+	}
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module prog\n\ngo 1.26\n\nrequire github.com/tmc/fuzztape v0.0.0\n\nreplace github.com/tmc/fuzztape => " + root + "\n",
+		"main.go": `package main
+
+import (
+	"flag"
+	"fmt"
+
+	"github.com/tmc/fuzztape"
+)
+
+var _ fuzztape.Machine[int]
+
+func main() { fmt.Println(flag.Lookup("fuzztape.seed") != nil) }
+`,
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(goTool, "run", ".")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "GOWORK=off")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go run: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "false" {
+		t.Errorf("program importing fuzztape has -fuzztape.seed registered: %s", got)
 	}
 }

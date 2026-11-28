@@ -120,6 +120,10 @@ Fixes:
     bubble for a Bubble machine, and reports a seed that fails the
     machine on t.
 
+  - The -fuzztape.seed flag is registered only in test binaries, so a
+    program that imports fuzztape for Machine.Exec does not get it on
+    its command line.
+
   - cmd/fuzztape forwards -tags to go test, matches cmd/go's Fuzz
     target naming rules (rejecting lowercase after Fuzz, generic
     functions and multi-name parameter lists), parses space-separated

@@ -17,7 +17,15 @@ import (
 	"github.com/tmc/fuzztape/internal/fuzzfile"
 )
 
-var seedFlag = flag.Int64("fuzztape.seed", 0, "seed for fuzztape Machine.Run case generation (0 derives one)")
+// seedFlag is registered only in a test binary, so that a program that
+// imports the package for Machine.Exec does not find a fuzztape flag on
+// its command line.
+var seedFlag = func() *int64 {
+	if !testing.Testing() {
+		return new(int64)
+	}
+	return flag.Int64("fuzztape.seed", 0, "seed for fuzztape Machine.Run case generation (0 derives one)")
+}()
 
 // An Op is one operation of a stateful property test.
 type Op[S any] struct {
