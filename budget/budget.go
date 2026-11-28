@@ -93,6 +93,13 @@ func (l *Ledger) Peak(name string) int {
 // Under Machine.Bubble the check runs inside the bubble, before its
 // exit check, so a leaked resource and a leaked goroutine are reported
 // from the same input rather than one masking the other.
+//
+// Cleanups run last-in, first-out, so the check runs after every
+// cleanup registered after it. Call Check first in Init, before
+// registering a cleanup that releases resources at the end of the
+// sequence and before [github.com/tmc/fuzztape/sched.New], whose
+// cleanup settles goroutines that may still hold them; the releases
+// then happen before the ledger is read.
 func (l *Ledger) Check(t *fuzztape.T) {
 	t.Cleanup(func() {
 		if msg := l.imbalance(); msg != "" {
