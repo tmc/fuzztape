@@ -221,7 +221,7 @@ func (m Machine[S]) Exec(data []byte) Result {
 		}}
 	}
 	var splits []int
-	res := m.exec1(data, &splits)
+	res := m.exec1(data, &splits, nil)
 	res.Splits = splits
 	return res
 }
@@ -243,14 +243,16 @@ func inBubble() (ok bool) {
 }
 
 // exec1 runs one input outside a test, recording tape offsets in splits if it
-// is non-nil. It is Exec's body and the failure oracle shrink uses for an
-// unbubbled machine.
-func (m Machine[S]) exec1(data []byte, splits *[]int) Result {
+// is non-nil and the choices it decodes in log if that is. It is Exec's body
+// and the failure oracle shrink uses for an unbubbled machine.
+func (m Machine[S]) exec1(data []byte, splits *[]int, log *choiceLog) Result {
 	var result Result
 	r := new(execReporter)
 	e := &execution[S]{reporter: r, result: &result, phase: PhaseInit, op: -1}
 	defer r.removeDirs()
-	m.exec(&T{Tape: New(data), report: e}, e, splits)
+	tape := New(data)
+	tape.log = log
+	m.exec(&T{Tape: tape, report: e}, e, splits)
 	return result
 }
 

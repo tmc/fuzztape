@@ -1,0 +1,267 @@
+package fuzztape
+
+import (
+	"encoding/binary"
+	"fmt"
+	"runtime"
+	"strings"
+)
+
+// A choiceKind names the tape read that made a choice. Each kind has
+// one decoding, in tape.go, and one encoding, in encodeChoice.
+type choiceKind uint8
+
+const (
+	byteChoice   choiceKind = iota // Tape.Byte: one byte
+	boolChoice                     // Tape.Bool: one byte, low bit
+	intNChoice                     // Tape.IntN: a selector byte, then 8 bytes if it is 4 or more
+	uint64Choice                   // Tape.Uint64: 8 bytes, little-endian
+	bytesChoice                    // Tape.Bytes: an IntN length, then that many bytes
+)
+
+var choiceKindNames = [...]string{
+	byteChoice:   "byte",
+	boolChoice:   "bool",
+	intNChoice:   "intN",
+	uint64Choice: "uint64",
+	bytesChoice:  "bytes",
+}
+
+func (k choiceKind) String() string {
+	if int(k) < len(choiceKindNames) {
+		return choiceKindNames[k]
+	}
+	return fmt.Sprintf("choiceKind(%d)", k)
+}
+
+// A choice is one decision decoded from a tape: one call of an
+// exported Tape read, however many bytes it took. Reads a generator
+// makes are choices of the read's kind; the generator itself is a span.
+//
+// This is the unit Hypothesis calls a choice and Hegel a draw: a value
+// that can be edited and re-encoded in place, rather than a byte whose
+// meaning depends on its neighbors.
+type choice struct {
+	kind  choiceKind
+	off   int    // offset in the input where this choice's bytes start
+	n     int    // bytes consumed from the input (0 if fully past the end)
+	bound uint64 // for intN: n; for bytes: max; else 0
+	value uint64 // decoded value (bytes: length)
+	over  bool   // part or all served from zero fill
+}
+
+// A span groups the choices one op or one generator made. Spans nest;
+// a span's choices include those of the spans inside it.
+type span struct {
+	label      string // op name, generator name, or "" for anonymous
+	start, end int    // half-open range of choice indices
+	depth      int
+}
+
+// A choiceLog records the choices and spans of one decoding. A tape
+// records only when one is attached, and decoding is byte-for-byte the
+// same either way: recording reads the tape's position, never moves it.
+//
+// The choices partition the consumed input: each one's bytes start
+// where the previous one's ended, and the last ends at [Tape.Pos].
+type choiceLog struct {
+	choices []choice
+	spans   []span
+	open    []int // indices into spans of the spans not yet ended
+
+	// sites, when non-nil, holds for each choice the file:line of the
+	// call that made it outside this package's own code, or "". It is
+	// for a failure report, which is rendered once, and costs a stack
+	// walk per choice, so the shrinker's logs leave it off.
+	sites []string
+}
+
+// begin starts recording a choice. It returns the choice's offset and
+// the overrun state before it, and clears that state so that end can
+// tell whether this choice is the one that ran off the input.
+func (t *Tape) begin() (off int, was bool) {
+	off, was = t.pos, t.over
+	t.over = false
+	return off, was
+}
+
+// end records the choice begun at off and restores the overrun state,
+// which is sticky: once any read has run off the input, the tape has.
+func (t *Tape) end(off int, was bool, kind choiceKind, bound, value uint64) {
+	l := t.log
+	l.choices = append(l.choices, choice{
+		kind:  kind,
+		off:   off,
+		n:     t.pos - off,
+		bound: bound,
+		value: value,
+		over:  t.over,
+	})
+	if l.sites != nil {
+		l.sites = append(l.sites, drawSite())
+	}
+	t.over = t.over || was
+}
+
+// startSpan opens a span labelled label at the next choice. It does
+// nothing unless a log is attached.
+func (t *Tape) startSpan(label string) {
+	if t.log == nil {
+		return
+	}
+	t.log.openAt(label, len(t.log.choices))
+}
+
+// endSpan ends the innermost open span. It does nothing unless a log is
+// attached.
+func (t *Tape) endSpan() {
+	if t.log == nil || len(t.log.open) == 0 {
+		return
+	}
+	t.log.closeTo(len(t.log.open) - 1)
+}
+
+// mark returns the index the next choice will have, for a span whose
+// label is known only after its first choice: an op's, whose first
+// choice selects it.
+func (t *Tape) mark() int {
+	if t.log == nil {
+		return 0
+	}
+	return len(t.log.choices)
+}
+
+// depth returns the number of open spans, for closeSpans.
+func (t *Tape) depth() int {
+	if t.log == nil {
+		return 0
+	}
+	return len(t.log.open)
+}
+
+// closeSpans ends every span opened at depth d or deeper. A span is
+// left open when its op or generator unwinds — through [T.Rejectf], a
+// panic, or a Goexit from [T.Fatalf] — and the caller that opened the
+// enclosing span closes it on the way out.
+func (t *Tape) closeSpans(d int) {
+	if t.log == nil {
+		return
+	}
+	t.log.closeTo(d)
+}
+
+func (l *choiceLog) openAt(label string, start int) {
+	l.open = append(l.open, len(l.spans))
+	l.spans = append(l.spans, span{label: label, start: start, end: -1, depth: len(l.open) - 1})
+}
+
+func (l *choiceLog) closeTo(d int) {
+	for len(l.open) > d {
+		i := l.open[len(l.open)-1]
+		l.open = l.open[:len(l.open)-1]
+		l.spans[i].end = len(l.choices)
+	}
+}
+
+// drawSite returns the file:line of the call that made the choice being
+// recorded: the first frame outside this package's non-test code. A draw
+// made inside the package on an op's behalf — by a [Gen] passed to
+// [NewOp], say — has no such frame before the op loop, and yields "".
+func drawSite() string {
+	var pcs [32]uintptr
+	n := runtime.Callers(3, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		f, more := frames.Next()
+		if !strings.HasPrefix(f.Function, pkgPrefix) || strings.HasSuffix(f.File, "_test.go") {
+			if strings.HasPrefix(f.Function, "runtime.") || strings.HasPrefix(f.Function, "testing.") {
+				return ""
+			}
+			return fmt.Sprintf("%s:%d", shortFile(f.File), f.Line)
+		}
+		if runsOps(f.Function) || !more {
+			return ""
+		}
+	}
+}
+
+// runsOps reports whether name is the op loop or the call that applies
+// one op, past which a stack walk finds only the caller of the machine.
+func runsOps(name string) bool {
+	rest := strings.TrimPrefix(name, pkgPrefix)
+	return strings.HasPrefix(rest, "apply[") ||
+		strings.HasPrefix(rest, "Machine[") && strings.HasSuffix(rest, ".exec")
+}
+
+// shortFile trims a path to its last two elements, as a failure message
+// wants it: the package directory and the file.
+func shortFile(path string) string {
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		if j := strings.LastIndexByte(path[:i], '/'); j >= 0 {
+			return path[j+1:]
+		}
+	}
+	return path
+}
+
+// encodeChoice returns the bytes that decode, as a choice of c's kind
+// and bound, to v, and whether there are any. It is the inverse of the
+// tape's decoding: a shrinker edits a choice's value and writes the
+// result over input[c.off:c.off+c.n].
+//
+// The encoding is the shortest one, which need not be the length of the
+// original: an IntN of a boundary value takes one byte where an
+// arbitrary one takes nine, so writing it back shifts every later
+// choice. For a bytes choice the encoding is the length followed by v
+// zero bytes; a caller keeping the original contents copies them over
+// the zeros, which start at len(enc)-v.
+func encodeChoice(c choice, v uint64) ([]byte, bool) {
+	switch c.kind {
+	case byteChoice:
+		if v > 0xff {
+			return nil, false
+		}
+		return []byte{byte(v)}, true
+	case boolChoice:
+		if v > 1 {
+			return nil, false
+		}
+		return []byte{byte(v)}, true
+	case uint64Choice:
+		return binary.LittleEndian.AppendUint64(nil, v), true
+	case intNChoice:
+		return encodeIntN(nil, c.bound, v)
+	case bytesChoice:
+		if v > c.bound || c.bound >= 1<<63-1 {
+			return nil, false
+		}
+		enc, ok := encodeIntN(nil, c.bound+1, v)
+		if !ok {
+			return nil, false
+		}
+		return append(enc, make([]byte, v)...), true
+	}
+	return nil, false
+}
+
+// encodeIntN appends the shortest encoding of v as Tape.IntN(n) decodes
+// it. A selector byte below 4 stands for a boundary value; any other
+// selector is followed by 8 bytes reduced modulo n, so v itself always
+// has a 9-byte encoding.
+func encodeIntN(b []byte, n, v uint64) ([]byte, bool) {
+	if n == 0 || n > 1<<63-1 || v >= n {
+		return nil, false
+	}
+	m := int(n)
+	switch int(v) {
+	case 0:
+		return append(b, 0), true
+	case min(1, m-1):
+		return append(b, 1), true
+	case m - 1:
+		return append(b, 2), true
+	case min(prevPow2(m), m-1):
+		return append(b, 3), true
+	}
+	return binary.LittleEndian.AppendUint64(append(b, 4), v), true
+}

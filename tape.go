@@ -18,6 +18,10 @@ type Tape struct {
 	// splicing tapes together need in order to know whether appending
 	// bytes would start a new operation or feed the last one.
 	over bool
+
+	// log, when non-nil, records every decision decoded from the tape.
+	// Decoding is identical with it set or not; see choiceLog.
+	log *choiceLog
 }
 
 // New returns a Tape reading data.
@@ -53,6 +57,20 @@ func (t *Tape) Len() int {
 
 // Byte returns the next byte, or 0 when the input is exhausted.
 func (t *Tape) Byte() byte {
+	if t.log == nil {
+		return t.next()
+	}
+	off, was := t.begin()
+	b := t.next()
+	t.end(off, was, byteChoice, 0, uint64(b))
+	return b
+}
+
+// next returns the next byte, or 0 when the input is exhausted. It is
+// the one place the tape advances, and it records no choice: the
+// exported reads record the decision they make, once, however many
+// bytes it takes.
+func (t *Tape) next() byte {
 	if t.pos >= len(t.data) {
 		t.over = true
 		return 0
@@ -64,15 +82,35 @@ func (t *Tape) Byte() byte {
 
 // Bool returns the next boolean decision.
 func (t *Tape) Bool() bool {
-	return t.Byte()&1 == 1
+	if t.log == nil {
+		return t.next()&1 == 1
+	}
+	off, was := t.begin()
+	b := t.next()&1 == 1
+	v := uint64(0)
+	if b {
+		v = 1
+	}
+	t.end(off, was, boolChoice, 0, v)
+	return b
 }
 
 // Uint64 returns the next 8 bytes as a little-endian integer,
 // zero-filled past the end of the input.
 func (t *Tape) Uint64() uint64 {
+	if t.log == nil {
+		return t.uint64()
+	}
+	off, was := t.begin()
+	v := t.uint64()
+	t.end(off, was, uint64Choice, 0, v)
+	return v
+}
+
+func (t *Tape) uint64() uint64 {
 	var buf [8]byte
 	for i := range buf {
-		buf[i] = t.Byte()
+		buf[i] = t.next()
 	}
 	return binary.LittleEndian.Uint64(buf[:])
 }
@@ -94,7 +132,19 @@ func (t *Tape) IntN(n int) int {
 	if n <= 0 {
 		panic("fuzztape: IntN called with n <= 0")
 	}
-	switch t.Byte() {
+	if t.log == nil {
+		return t.intN(n)
+	}
+	off, was := t.begin()
+	v := t.intN(n)
+	t.end(off, was, intNChoice, uint64(n), uint64(v))
+	return v
+}
+
+// intN is IntN without the argument check or the record. Its encoding
+// is inverted by encodeIntN, which must change with it.
+func (t *Tape) intN(n int) int {
+	switch t.next() {
 	case 0:
 		return 0
 	case 1:
@@ -104,7 +154,7 @@ func (t *Tape) IntN(n int) int {
 	case 3:
 		return min(prevPow2(n), n-1)
 	}
-	return int(t.Uint64() % uint64(n))
+	return int(t.uint64() % uint64(n))
 }
 
 // prevPow2 returns the largest power of two strictly less than n, for
@@ -124,9 +174,20 @@ func prevPow2(n int) int {
 // zero-filled past the end of the input. It panics if max is negative
 // or [math.MaxInt].
 func (t *Tape) Bytes(max int) []byte {
-	out := make([]byte, t.IntN(lengths("Bytes", max)))
+	n := lengths("Bytes", max)
+	if t.log == nil {
+		return t.bytes(n)
+	}
+	off, was := t.begin()
+	out := t.bytes(n)
+	t.end(off, was, bytesChoice, uint64(max), uint64(len(out)))
+	return out
+}
+
+func (t *Tape) bytes(n int) []byte {
+	out := make([]byte, t.intN(n))
 	for i := range out {
-		out[i] = t.Byte()
+		out[i] = t.next()
 	}
 	return out
 }

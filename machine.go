@@ -510,7 +510,7 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 		t.Run("shrink-origin", func(t *testing.T) { m.runTape(t, data, false, nil, &r, w) })
 		want = r.Failure
 	} else {
-		want = m.exec1(data, nil).Failure
+		want = m.exec1(data, nil, nil).Failure
 	}
 	// The oracle is a Result, not a subtest result, for every machine
 	// that can run outside a test: shrinking asks "does this still
@@ -541,7 +541,7 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 		// runTape ticks the watchdog for the paths that go through it;
 		// this one has to do it itself, or a long shrink looks stalled.
 		defer w.tick()
-		return keeps(m.exec1(d, splits).Failure)
+		return keeps(m.exec1(d, splits, nil).Failure)
 	}
 	fails := func(d []byte) bool { return attempt(d, nil) }
 
