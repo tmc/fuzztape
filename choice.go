@@ -3,6 +3,7 @@ package fuzztape
 import (
 	"encoding/binary"
 	"fmt"
+	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -186,7 +187,7 @@ func drawSite() string {
 			if strings.HasPrefix(f.Function, "runtime.") || strings.HasPrefix(f.Function, "testing.") {
 				return ""
 			}
-			return fmt.Sprintf("%s:%d", shortFile(f.File), f.Line)
+			return fmt.Sprintf("%s:%d", filepath.Base(f.File), f.Line)
 		}
 		if runsOps(f.Function) || !more {
 			return ""
@@ -200,17 +201,6 @@ func runsOps(name string) bool {
 	rest := strings.TrimPrefix(name, pkgPrefix)
 	return strings.HasPrefix(rest, "apply[") ||
 		strings.HasPrefix(rest, "Machine[") && strings.HasSuffix(rest, ".exec")
-}
-
-// shortFile trims a path to its last two elements, as a failure message
-// wants it: the package directory and the file.
-func shortFile(path string) string {
-	if i := strings.LastIndexByte(path, '/'); i >= 0 {
-		if j := strings.LastIndexByte(path[:i], '/'); j >= 0 {
-			return path[j+1:]
-		}
-	}
-	return path
 }
 
 // encodeChoice returns the bytes that decode, as a choice of c's kind
@@ -273,4 +263,79 @@ func encodeIntN(b []byte, n, v uint64) ([]byte, bool) {
 		return append(b, 3), true
 	}
 	return binary.LittleEndian.AppendUint64(append(b, 4), v), true
+}
+
+// drawReport renders the choices log recorded while executing an input
+// with result res, grouped by the op that made them: each choice's
+// offset, kind and value, and the line that drew it where there is one.
+// It is the draw-by-draw account of a failing input that the op
+// sequence alone does not give, after the fashion of the draws
+// Hypothesis prints for a falsifying example.
+func drawReport(data []byte, log *choiceLog, res Result) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "fuzztape: draws (%d ops, %d choices, %d bytes):", len(res.Records), len(log.choices), len(data))
+	var ends []int // ends of the enclosing spans being printed
+	next, op := 0, 0
+	for i, c := range log.choices {
+		for len(ends) > 0 && ends[len(ends)-1] <= i {
+			ends = ends[:len(ends)-1]
+		}
+		for ; next < len(log.spans) && log.spans[next].start <= i; next++ {
+			s := log.spans[next]
+			switch {
+			case next == 0 && s.label == "Init":
+				if s.start == s.end {
+					continue
+				}
+				b.WriteString("\n\tInit")
+			case s.depth == 0:
+				fmt.Fprintf(&b, "\n\top %d %s", op, s.label)
+				if op < len(res.Records) {
+					r := res.Records[op]
+					switch r.Outcome {
+					case Rejected:
+						fmt.Fprintf(&b, " (rejected: %s)", r.Reason)
+					case Failed:
+						b.WriteString(" (failed)")
+					}
+				}
+				op++
+			case s.start < s.end:
+				fmt.Fprintf(&b, "\n\t%s%s", strings.Repeat("  ", len(ends)), s.label)
+			default:
+				continue
+			}
+			ends = append(ends, s.end)
+		}
+		fmt.Fprintf(&b, "\n\t%s@%-4d %s", strings.Repeat("  ", len(ends)), c.off, formatChoice(data, c))
+		if c.over {
+			b.WriteString(" (past end)")
+		}
+		if log.sites != nil && log.sites[i] != "" {
+			fmt.Fprintf(&b, "  %s", log.sites[i])
+		}
+	}
+	if f := res.Failure; f != nil {
+		msg, _, _ := strings.Cut(f.Message, "\n")
+		fmt.Fprintf(&b, "\n\tfailure: %s: %s", f.Phase, msg)
+	}
+	return b.String()
+}
+
+// formatChoice renders c's kind, bound and value.
+func formatChoice(data []byte, c choice) string {
+	switch c.kind {
+	case byteChoice:
+		return fmt.Sprintf("byte = %#02x", c.value)
+	case boolChoice:
+		return fmt.Sprintf("bool = %v", c.value == 1)
+	case intNChoice:
+		return fmt.Sprintf("intN(%d) = %d", c.bound, c.value)
+	case uint64Choice:
+		return fmt.Sprintf("uint64 = %d", c.value)
+	case bytesChoice:
+		content := New(data[c.off : c.off+c.n]).Bytes(int(c.bound))
+		return fmt.Sprintf("bytes(max %d) = %q", c.bound, content)
+	}
+	return fmt.Sprintf("%v = %d", c.kind, c.value)
 }

@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -308,7 +309,7 @@ func TestSpans(t *testing.T) {
 func spanMachine() Machine[*[]int] {
 	return Machine[*[]int]{
 		Init: func(t *T) *[]int {
-			s := make([]int, 0, t.IntN(4))
+			s := SliceOf(IntRange(0, 9), 2)(t.Tape)
 			return &s
 		},
 		Ops: []Op[*[]int]{
@@ -338,8 +339,9 @@ func spanMachine() Machine[*[]int] {
 }
 
 // TestChoiceLogMachineIdentity checks that a machine executes the same
-// with a log attached, and that the log's top-level spans are its ops:
-// one per record, labelled with its name, starting at its split.
+// with a log attached, and that the log's top-level spans are Init's
+// and then its ops': one per record, labelled with its name, starting
+// at its split.
 func TestChoiceLogMachineIdentity(t *testing.T) {
 	m := spanMachine()
 	var failed, panicked, ops int
@@ -363,8 +365,11 @@ func TestChoiceLogMachineIdentity(t *testing.T) {
 		if len(log.open) != 0 {
 			t.Fatalf("%s: %d spans left open after %v", name, len(log.open), on.Failure)
 		}
+		if s := log.spans[0]; s.label != "Init" || s.depth != 0 || s.start != 0 {
+			t.Fatalf("%s: first span is %+v, want the Init span", name, s)
+		}
 		var top []span
-		for _, s := range log.spans {
+		for _, s := range log.spans[1:] {
 			if s.depth == 0 {
 				top = append(top, s)
 			}
@@ -418,5 +423,33 @@ func TestGenSpans(t *testing.T) {
 	Map(IntRange(0, 9), func(v int) int { return -v })(tape)
 	if want := []span{{label: "Map", start: 0, end: 1}}; !slices.Equal(tape.log.spans, want) {
 		t.Errorf("Map spans = %+v, want %+v", tape.log.spans, want)
+	}
+}
+
+func TestDrawReport(t *testing.T) {
+	data := []byte{
+		0,                         // Init: SliceOf length 0
+		4, 2, 0, 0, 0, 0, 0, 0, 0, // op 0: pop
+		1,                         // pop's Bool: true, on an empty slice, so rejected
+		4, 3, 0, 0, 0, 0, 0, 0, 0, // op 1: check
+		2, // check's IntN(50): 49, so failed
+	}
+	m := spanMachine()
+	log := &choiceLog{sites: []string{}}
+	res := m.exec1(data, nil, log)
+	got := regexp.MustCompile(`choice_test\.go:\d+`).ReplaceAllString(drawReport(data, log, res), "choice_test.go:N")
+	want := `fuzztape: draws (2 ops, 5 choices, 21 bytes):
+	Init
+	  SliceOf
+	    @0    intN(3) = 0  choice_test.go:N
+	op 0 pop (rejected: empty)
+	  @1    intN(5) = 2
+	  @10   bool = true  choice_test.go:N
+	op 1 check (failed)
+	  @11   intN(5) = 3
+	  @20   intN(50) = 49  choice_test.go:N
+	failure: apply: drew 49 with 0 elements`
+	if got != want {
+		t.Errorf("drawReport:\n%s\nwant:\n%s", got, want)
 	}
 }

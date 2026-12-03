@@ -253,6 +253,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 func (m Machine[S]) reportFailure(t *testing.T, data []byte, w *watchdog) {
 	data = m.shrink(t, data, w)
 	t.Logf("fuzztape: shrunk failing input to %d bytes: %x", len(data), data)
+	t.Log(m.draws(t, data))
 	if m.Name == "" {
 		return
 	}
@@ -261,6 +262,25 @@ func (m Machine[S]) reportFailure(t *testing.T, data []byte, w *watchdog) {
 	} else {
 		t.Logf("fuzztape: saved failing input to %s", path)
 	}
+}
+
+// draws executes data once more with a choice log attached and renders
+// what each op drew. The execution reports nothing to t: the failure it
+// reproduces has already been reported, by the case that found it.
+func (m Machine[S]) draws(t *testing.T, data []byte) string {
+	log := &choiceLog{sites: []string{}}
+	var res Result
+	if !m.Bubble {
+		res = m.exec1(data, nil, log)
+		return drawReport(data, log, res)
+	}
+	t.Run("draws", func(t *testing.T) {
+		// A goroutine the input leaves blocked panics out of
+		// synctest.Test; the failure is reported already.
+		defer func() { recover() }()
+		synctest.Test(t, func(*testing.T) { res = m.exec1(data, nil, log) })
+	})
+	return drawReport(data, log, res)
 }
 
 // replaySeeds runs every seed input saved for the machine's Name and

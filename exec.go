@@ -512,7 +512,11 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 	e.mu.Lock()
 	e.phase, e.op = PhaseInit, -1
 	e.mu.Unlock()
+	// Init's draws are a span of their own, always the first, so that
+	// the top-level spans after it are exactly the ops.
+	t.startSpan("Init")
 	s := m.Init(t)
+	t.closeSpans(0)
 	maxOps := m.MaxOps
 	if maxOps <= 0 {
 		maxOps = 64

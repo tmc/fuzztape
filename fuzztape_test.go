@@ -521,7 +521,7 @@ func TestMachineCanary(t *testing.T) {
 	if err == nil {
 		t.Fatalf("planted violation not found in 2000 cases; output:\n%s", out)
 	}
-	wantAll(t, out, "planted violation", "op sequence", "shrunk failing input")
+	wantAll(t, out, "planted violation", "op sequence", "shrunk failing input", "fuzztape: draws (")
 }
 
 // panicker is the panic canary: an op that indexes out of range once
@@ -561,7 +561,7 @@ func TestMachinePanicCanary(t *testing.T) {
 		t.Fatalf("planted panic not found in 2000 cases; output:\n%s", out)
 	}
 	wantAll(t, out, "index out of range", "inc panicked", "op sequence",
-		"shrunk failing input", "saved failing input")
+		"shrunk failing input", "saved failing input", "fuzztape: draws (", " inc (failed)")
 }
 
 // bubblePanicker is panicker under Bubble, for the symmetry check
@@ -582,7 +582,8 @@ func TestMachineBubblePanicCanary(t *testing.T) {
 	if err == nil {
 		t.Fatalf("planted panic not found in 2000 cases; output:\n%s", out)
 	}
-	wantAll(t, out, "index out of range", "inc panicked", "op sequence", "shrunk failing input")
+	wantAll(t, out, "index out of range", "inc panicked", "op sequence", "shrunk failing input",
+		"fuzztape: draws (", " inc (failed)")
 }
 
 // TestMachineTracePanic proves Trace surfaces a panicking input rather
