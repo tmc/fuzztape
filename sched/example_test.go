@@ -7,6 +7,12 @@ import (
 	"github.com/tmc/fuzztape/sched"
 )
 
+func increment(n *int, yield func()) {
+	v := *n
+	yield()
+	*n = v + 1
+}
+
 // Scheduler interleaves goroutines deterministically from the tape inside a
 // Machine.Bubble synctest bubble.
 func Example() {
@@ -22,9 +28,7 @@ func Example() {
 		Ops: []fuzztape.Op[*state]{
 			{Name: "inc", Apply: func(_ *fuzztape.T, s *state) {
 				s.sched.Go("inc", func() {
-					v := s.n
-					s.sched.Yield()
-					s.n = v + 1
+					increment(&s.n, s.sched.Yield)
 				})
 			}},
 			sched.StepOp("step", func(s *state) *sched.Scheduler { return s.sched }),

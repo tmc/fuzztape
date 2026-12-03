@@ -30,9 +30,9 @@
 // a clean -race under a Scheduler is not evidence of a race-free
 // program.
 //
-// A Scheduler requires Machine.Bubble, because it uses
-// [testing/synctest.Wait] to know when every other goroutine has
-// stopped.
+// To check all interleavings of a fixed workload, use [Explore].
+// Explore supplies its own synctest bubble. A tape-driven Scheduler
+// requires Machine.Bubble.
 package sched
 
 import (
@@ -76,6 +76,7 @@ type Scheduler struct {
 type parked struct {
 	id   int // spawn order, from 1
 	name string
+	op   string // label of the segment about to run, for Explore
 	ch   chan struct{}
 }
 
@@ -122,7 +123,7 @@ func (s *Scheduler) Go(name string, f func()) {
 	label := fmt.Sprintf("%s#%d", name, id)
 	go func() {
 		pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels(LabelKey, label)))
-		s.park(id, name, true)
+		s.park(id, name, nil)
 		f()
 	}()
 }
@@ -141,15 +142,20 @@ func (s *Scheduler) Go(name string, f func()) {
 // by a channel send, say — runs concurrently with it, which no
 // scheduler built on scheduling points can order.
 func (s *Scheduler) Yield() {
-	s.mu.Lock()
-	id, name := s.running, s.runningName
-	s.mu.Unlock()
-	s.park(id, name, false)
+	s.park(0, "", nil)
+}
+
+// YieldAt is like [Scheduler.Yield] but labels the segment that runs
+// after this call returns. [Explore] passes op to its dependency
+// function. Go and plain Yield label the next segment with the
+// goroutine's original name. [Scheduler.Order] always reports that name.
+func (s *Scheduler) YieldAt(op string) {
+	s.park(0, "", &op)
 }
 
 // park adds the calling goroutine to the parked set and blocks it.
-// initial distinguishes the first park of a goroutine started by Go,
-// which settles the pending count, from a later Yield.
+// Go supplies a new worker's id and name. A yield passes id zero to
+// park the running worker. A nil op uses the worker's name as its label.
 //
 // The set is ordered by id, not by arrival. Goroutines that park in
 // the same quiescent interval — several started by one op, say — race
@@ -158,17 +164,23 @@ func (s *Scheduler) Yield() {
 // goroutine for the same byte. Ids are assigned by Go, which runs on
 // the op goroutine or on the one scheduled goroutine running, so they
 // are the same for the same input every time.
-func (s *Scheduler) park(id int, name string, initial bool) {
+func (s *Scheduler) park(id int, name string, op *string) {
 	ch := make(chan struct{})
 	s.mu.Lock()
-	if initial {
+	if id == 0 {
+		id, name = s.running, s.runningName
+	} else {
 		s.pending--
+	}
+	label := name
+	if op != nil {
+		label = *op
 	}
 	i := slices.IndexFunc(s.parked, func(p parked) bool { return p.id > id })
 	if i < 0 {
 		i = len(s.parked)
 	}
-	s.parked = slices.Insert(s.parked, i, parked{id, name, ch})
+	s.parked = slices.Insert(s.parked, i, parked{id, name, label, ch})
 	s.mu.Unlock()
 	<-ch
 }
@@ -200,13 +212,17 @@ func (s *Scheduler) park(id int, name string, initial bool) {
 // line of the system under test happened to be running.
 func (s *Scheduler) Step() bool {
 	synctest.Wait()
-
-	s.mu.Lock()
 	if len(s.parked) == 0 {
-		s.mu.Unlock()
 		return false
 	}
-	i := s.t.IntN(len(s.parked))
+	s.release(s.t.IntN(len(s.parked)))
+	return true
+}
+
+// release runs the ith parked goroutine to its next scheduling point.
+// Only the driver calls it, with the bubble already quiescent.
+func (s *Scheduler) release(i int) {
+	s.mu.Lock()
 	p := s.parked[i]
 	s.parked = slices.Delete(s.parked, i, i+1)
 	s.running = p.id
@@ -216,7 +232,6 @@ func (s *Scheduler) Step() bool {
 
 	close(p.ch)
 	synctest.Wait()
-	return true
 }
 
 // Settle steps until no goroutine is parked, running the schedule to
