@@ -603,6 +603,21 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 		attempt(d, &splits, nil)
 		return splits
 	}
+	// trim drops the bytes past the last one the sequence read. Byte
+	// edits leave them behind: deleting an op's bytes can shorten the
+	// sequence without shortening the input. They are not free to drop,
+	// though, because an op may read Tape.Len, so the shorter input is
+	// kept only if it still fails the same way.
+	trim := func(d []byte) []byte {
+		log := new(choiceLog)
+		if !attempt(d, nil, log) {
+			return d
+		}
+		if end := log.consumed(); end < len(d) && attempt(d[:end], nil, nil) {
+			return d[:end]
+		}
+		return d
+	}
 	if m.choiceShrink || os.Getenv(shrinkChoiceEnv) == "choice" {
 		run := func(d []byte) (*choiceLog, bool) {
 			log := new(choiceLog)
@@ -613,16 +628,16 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 			// The byte passes run last, as a fallback, under the same
 			// rule: an edit is kept only if it is smaller in choice order.
 			s.budget += 380
-			return shrinkBytes(s.data, &s.attempts, s.try, func(d []byte) []int {
+			return trim(shrinkBytes(s.data, &s.attempts, s.try, func(d []byte) []int {
 				s.attempts++
 				return splitsOf(d)
-			})
+			}))
 		}
 	}
-	return shrinkBytes(data, &attempts, func(d []byte) bool { attempts++; return attempt(d, nil, nil) }, func(d []byte) []int {
+	return trim(shrinkBytes(data, &attempts, func(d []byte) bool { attempts++; return attempt(d, nil, nil) }, func(d []byte) []int {
 		attempts++
 		return splitsOf(d)
-	})
+	}))
 }
 
 // shrinkBytes is the byte-level shrinker: truncation, then deletion of the

@@ -339,3 +339,13 @@ func formatChoice(data []byte, c choice) string {
 	}
 	return fmt.Sprintf("%v = %d", c.kind, c.value)
 }
+
+// consumed returns the number of input bytes the logged choices read:
+// the end of the last one that read any. Bytes past it were never read.
+func (l *choiceLog) consumed() int {
+	end := 0
+	for _, c := range l.choices {
+		end = max(end, c.off+c.n)
+	}
+	return end
+}
