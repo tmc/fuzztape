@@ -161,6 +161,10 @@ type Machine[S any] struct {
 	// moment it happens. [Machine.Fuzz] is supervised by the fuzzing
 	// engine instead.
 	Stall time.Duration
+	// Health configures the checks Run makes after its random cases
+	// pass, which fail a machine that passes by testing almost nothing.
+	// The zero value enables them all; see [Health].
+	Health Health
 
 	// choiceShrink selects the choice-level shrinker (see
 	// choiceShrinker) for a machine without Bubble, as setting
@@ -203,7 +207,7 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		m.runTape(t, data, true, nil, nil, nil, nil)
+		m.runTape(t, data, true, nil, nil, nil, nil, nil)
 	})
 }
 
@@ -213,6 +217,10 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 // with -fuzztape.seed. On failure Run shrinks the failing input, logs
 // the minimal op sequence, and (if Name is set) saves the input to
 // testdata/fuzz/ for permanent replay.
+//
+// Once every random case has passed, Run logs a census of them and
+// makes the health checks [Machine.Health] configures, failing t if the
+// run tested too little; see [Health].
 //
 // Replaying the corpus here is what keeps the two modes symmetric: a
 // failure found by Run is saved as a seed, and that seed is then
@@ -242,15 +250,19 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	}
 	t.Logf("fuzztape: seed %d (rerun with -fuzztape.seed=%d)", seed, seed)
 	rng := rand.New(rand.NewSource(seed))
+	h := newHealth(m.Ops)
 	for i := range iters {
 		data := make([]byte, 16+rng.Intn(496))
 		rng.Read(data)
-		if t.Run(fmt.Sprintf("case%04d", i), func(t *testing.T) { m.runTape(t, data, true, nil, nil, w, nil) }) {
+		ok := t.Run(fmt.Sprintf("case%04d", i), func(t *testing.T) { m.runTape(t, data, true, nil, nil, w, h, nil) })
+		h.endCase()
+		if ok {
 			continue
 		}
 		m.reportFailure(t, data, w)
 		return
 	}
+	h.report(t, m.Health)
 }
 
 // reportFailure shrinks a failing input, logs the result, and saves it
@@ -313,7 +325,7 @@ func (m Machine[S]) replaySeeds(t *testing.T, w *watchdog) bool {
 			ok = false
 			continue
 		}
-		if !t.Run("seed/"+e.Name(), func(t *testing.T) { m.runTape(t, data, true, nil, nil, w, nil) }) {
+		if !t.Run("seed/"+e.Name(), func(t *testing.T) { m.runTape(t, data, true, nil, nil, w, nil, nil) }) {
 			t.Logf("fuzztape: seed %s still fails; it is already minimal, so it is not reshrunk", path)
 			ok = false
 		}
@@ -349,7 +361,7 @@ func corpusEntries(dir string) ([]os.DirEntry, error) {
 // stacks are worth printing only for the input Run failed on, not for
 // the shrink attempts that follow, which by then are reporting the
 // leaks of every attempt before them.
-func (m Machine[S]) runTape(t *testing.T, data []byte, stacks bool, splits *[]int, out *Result, w *watchdog, log *choiceLog) {
+func (m Machine[S]) runTape(t *testing.T, data []byte, stacks bool, splits *[]int, out *Result, w *watchdog, h *health, log *choiceLog) {
 	// Registered first, so it runs last: the input has completed, for
 	// the watchdog's purposes, once everything else here has run.
 	defer w.tick()
@@ -378,17 +390,17 @@ func (m Machine[S]) runTape(t *testing.T, data []byte, stacks bool, splits *[]in
 		}
 	}()
 	if !m.Bubble {
-		m.runOps(t, data, &applied, splits, out, log)
+		m.runOps(t, data, &applied, splits, out, h, log)
 		return
 	}
-	synctest.Test(t, func(t *testing.T) { m.runOps(t, data, &applied, splits, out, log) })
+	synctest.Test(t, func(t *testing.T) { m.runOps(t, data, &applied, splits, out, h, log) })
 }
 
 // Replay runs one input against a fresh system, as a subtest of t, and
 // reports whether it passed. It is what a saved corpus file needs to be
 // re-run by hand, and what a generated reproduction case calls.
 func (m Machine[S]) Replay(t *testing.T, data []byte) bool {
-	return t.Run("replay", func(t *testing.T) { m.runTape(t, data, true, nil, nil, nil, nil) })
+	return t.Run("replay", func(t *testing.T) { m.runTape(t, data, true, nil, nil, nil, nil, nil) })
 }
 
 // Trace replays data against a fresh system and returns the names of
@@ -428,10 +440,10 @@ func (m Machine[S]) Trace(t *testing.T, data []byte) []string {
 // failure reporting runTape adds.
 func (m Machine[S]) runOpsMaybeBubbled(t *testing.T, data []byte, applied *[]string) {
 	if !m.Bubble {
-		m.runOps(t, data, applied, nil, nil, nil)
+		m.runOps(t, data, applied, nil, nil, nil, nil)
 		return
 	}
-	synctest.Test(t, func(t *testing.T) { m.runOps(t, data, applied, nil, nil, nil) })
+	synctest.Test(t, func(t *testing.T) { m.runOps(t, data, applied, nil, nil, nil, nil) })
 }
 
 // Splits reports the tape offsets at which the ops decoded from data
@@ -460,7 +472,7 @@ func (m Machine[S]) runOpsMaybeBubbled(t *testing.T, data []byte, applied *[]str
 // where Splits reported it on t. Splits will be removed in v0.5.0.
 func (m Machine[S]) Splits(t *testing.T, data []byte) []int {
 	var splits []int
-	t.Run("splits", func(t *testing.T) { m.runTape(t, data, false, &splits, nil, nil, nil) })
+	t.Run("splits", func(t *testing.T) { m.runTape(t, data, false, &splits, nil, nil, nil, nil) })
 	return splits
 }
 
@@ -487,7 +499,7 @@ func bubbleStacks() string {
 //
 // The execution itself is exec, shared with [Machine.Exec]; runOps only
 // supplies the test to report through and renders the history it accumulates.
-func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits *[]int, out *Result, log *choiceLog) {
+func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits *[]int, out *Result, h *health, log *choiceLog) {
 	var result Result
 	e := &execution[S]{
 		reporter: testReporter{tb: tb},
@@ -495,6 +507,7 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 		stacks:   true,
 		phase:    PhaseInit,
 		op:       -1,
+		health:   h,
 	}
 	// Registered before exec runs, so the history and the result are
 	// both delivered even when Fatalf ends the sequence with a Goexit.
@@ -538,7 +551,7 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 	var want *Failure
 	if m.Bubble {
 		var r Result
-		t.Run("shrink-origin", func(t *testing.T) { m.runTape(t, data, false, nil, &r, w, nil) })
+		t.Run("shrink-origin", func(t *testing.T) { m.runTape(t, data, false, nil, &r, w, nil, nil) })
 		want = r.Failure
 	} else {
 		want = m.exec1(data, nil, nil).Failure
@@ -570,7 +583,7 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 		runs++
 		if m.Bubble {
 			var r Result
-			t.Run(fmt.Sprintf("shrink%03d", runs), func(t *testing.T) { m.runTape(t, d, false, splits, &r, w, log) })
+			t.Run(fmt.Sprintf("shrink%03d", runs), func(t *testing.T) { m.runTape(t, d, false, splits, &r, w, nil, log) })
 			return keeps(r.Failure)
 		}
 		// runTape ticks the watchdog for the paths that go through it;

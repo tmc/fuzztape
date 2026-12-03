@@ -679,7 +679,7 @@ func TestChoiceShrinkBubble(t *testing.T) {
 		for _, c := range bubbleCases() {
 			run := func(m Machine[*int], data []byte) Result {
 				var r Result
-				t.Run("run", func(t *testing.T) { m.runTape(t, data, false, nil, &r, nil, nil) })
+				t.Run("run", func(t *testing.T) { m.runTape(t, data, false, nil, &r, nil, nil, nil) })
 				return r
 			}
 			rng := rand.New(rand.NewSource(1))

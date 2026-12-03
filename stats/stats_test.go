@@ -21,6 +21,9 @@ func TestWrap(t *testing.T) {
 	m := fuzztape.Machine[*int]{
 		Init: func(t *fuzztape.T) *int { return new(int) },
 		Ops:  wrapped,
+		// full and gated never apply by design: they are what Missing
+		// must report. Run's own check reports them too.
+		Health: fuzztape.Health{AllowUnapplied: []string{"full", "gated"}},
 	}
 	m.Run(t, 30)
 

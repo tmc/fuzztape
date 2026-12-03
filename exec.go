@@ -287,6 +287,9 @@ type execution[S any] struct {
 	note string
 	// helpers holds the names of the functions marked by T.Helper.
 	helpers map[string]bool
+	// health, if non-nil, counts what the sequence did for Run's health
+	// checks.
+	health *health
 }
 
 // markHelper records that the function named name is a helper, whose
@@ -517,24 +520,36 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 	t.startSpan("Init")
 	s := m.Init(t)
 	t.closeSpans(0)
+	h := e.health
 	maxOps := m.MaxOps
 	if maxOps <= 0 {
 		maxOps = 64
 	}
-	for range maxOps {
+	for step := range maxOps {
 		if t.Done() {
+			// Init consumed the whole input, or ran past it: no op
+			// decodes from it.
+			if h != nil && step == 0 {
+				h.caseOverrun = true
+			}
 			return
 		}
-		enabled := make([]*Op[S], 0, len(m.Ops))
+		enabled := make([]int, 0, len(m.Ops))
 		total := 0
 		for i := range m.Ops {
 			op := &m.Ops[i]
 			if op.When == nil || op.When(s) {
-				enabled = append(enabled, op)
+				enabled = append(enabled, i)
 				total += max(op.Weight, 1)
+				if h != nil {
+					h.enabled[i]++
+				}
 			}
 		}
 		if len(enabled) == 0 {
+			if h != nil && step == 0 {
+				h.caseStuck = true
+			}
 			return
 		}
 		if splits != nil {
@@ -544,14 +559,15 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		// that deleting the span deletes the whole op.
 		start := t.mark()
 		w := t.IntN(total)
-		var op *Op[S]
-		for _, candidate := range enabled {
-			w -= max(candidate.Weight, 1)
+		var idx int
+		for _, i := range enabled {
+			w -= max(m.Ops[i].Weight, 1)
 			if w < 0 {
-				op = candidate
+				idx = i
 				break
 			}
 		}
+		op := &m.Ops[idx]
 		t.startSpanAt(op.Name, start)
 
 		e.mu.Lock()
@@ -569,6 +585,18 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 			e.record.Reason = reason
 		}
 		e.mu.Unlock()
+		if h != nil {
+			h.selected[idx]++
+			if ok {
+				h.applied[idx]++
+				h.caseApplied++
+			} else {
+				h.rejected[idx]++
+			}
+			if step == 0 && t.Tape.overrun() {
+				h.caseOverrun = true
+			}
+		}
 		if !ok {
 			continue
 		}

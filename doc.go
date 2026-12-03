@@ -68,6 +68,12 @@ A typical machine and its two entry points:
 	func FuzzStack(f *testing.F)  { m.Fuzz(f) }
 	func TestStack(t *testing.T)  { m.Run(t, 500) }
 
+After its random cases pass, [Machine.Run] checks the run's health and
+fails a machine that passed by testing almost nothing: one where most
+cases applied no op, where most inputs ran out before the first op
+decoded, or where some op never applied at all. [Machine.Health] sets
+the thresholds and opts out of each check.
+
 Setting [Machine.Bubble] runs each case inside a [testing/synctest]
 bubble: time is virtual, and the bubble's exit check turns every case
 into a goroutine-leak check.

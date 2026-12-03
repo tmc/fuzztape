@@ -317,7 +317,7 @@ func TestMachineRunPasses(t *testing.T) {
 func TestMachineFuzzOpSelection(t *testing.T) {
 	// A zero tape of any length decodes to a prefix of "inc" ops (the
 	// first enabled op) and never trips the clean invariant.
-	clean.runTape(t, make([]byte, 64), true, nil, nil, nil, nil)
+	clean.runTape(t, make([]byte, 64), true, nil, nil, nil, nil, nil)
 }
 
 func TestMachineSplits(t *testing.T) {
@@ -370,7 +370,7 @@ func TestMachineReject(t *testing.T) {
 	var applied []string
 	// "odd" then "bump": the second op rejects, and the sequence
 	// survives it.
-	rejecter.runOps(t, []byte{0, 1, 0, 0}, &applied, nil, nil, nil)
+	rejecter.runOps(t, []byte{0, 1, 0, 0}, &applied, nil, nil, nil, nil)
 	if t.Failed() {
 		t.Fatal("Rejectf failed the test; it must not")
 	}
@@ -387,7 +387,7 @@ func TestMachineReject(t *testing.T) {
 // unwinding into the next op: the panic Rejectf uses is caught per op.
 func TestMachineRejectRestoresState(t *testing.T) {
 	var applied []string
-	rejecter.runOps(t, bytes.Repeat([]byte{1, 0}, 8), &applied, nil, nil, nil)
+	rejecter.runOps(t, bytes.Repeat([]byte{1, 0}, 8), &applied, nil, nil, nil, nil)
 	if t.Failed() {
 		t.Fatal("repeated rejections failed the test")
 	}
@@ -413,7 +413,7 @@ func TestOpOver(t *testing.T) {
 	// The first op cannot be "take": with an empty bag it is disabled,
 	// so a zero tape selects "add" every time.
 	var applied []string
-	m.runOps(t, make([]byte, 6), &applied, nil, nil, nil)
+	m.runOps(t, make([]byte, 6), &applied, nil, nil, nil, nil)
 	if t.Failed() {
 		t.Fatal("OpOver machine failed")
 	}
@@ -424,7 +424,7 @@ func TestOpOver(t *testing.T) {
 	}
 	// Alternating selector bytes reach "take" once the bag is non-empty.
 	picked = nil
-	m.runOps(t, []byte{0, 0, 1, 0, 1, 0}, &applied, nil, nil, nil)
+	m.runOps(t, []byte{0, 0, 1, 0, 1, 0}, &applied, nil, nil, nil, nil)
 	if len(picked) == 0 {
 		t.Error("take never ran")
 	}
@@ -448,7 +448,7 @@ func TestNewOp(t *testing.T) {
 		Ops:  []Op[*counter]{op},
 	}
 	var applied []string
-	m.runOps(t, []byte{0, 2, 0, 0}, &applied, nil, nil, nil)
+	m.runOps(t, []byte{0, 2, 0, 0}, &applied, nil, nil, nil, nil)
 	if len(seen) == 0 {
 		t.Fatal("op never applied")
 	}
@@ -474,7 +474,7 @@ func TestCleanupOrder(t *testing.T) {
 		Ops: clean.Ops,
 	}
 	var applied []string
-	m.runOps(t, make([]byte, 3), &applied, nil, nil, nil)
+	m.runOps(t, make([]byte, 3), &applied, nil, nil, nil, nil)
 	want := []string{"registered second", "registered first"}
 	if !slices.Equal(order, want) {
 		t.Errorf("cleanup order = %v, want %v", order, want)
