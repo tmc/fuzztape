@@ -112,6 +112,15 @@ func (t *Tape) startSpan(label string) {
 	t.log.openAt(label, len(t.log.choices))
 }
 
+// startSpanAt opens a span labelled label whose first choice is the
+// one numbered start, as returned by mark.
+func (t *Tape) startSpanAt(label string, start int) {
+	if t.log == nil {
+		return
+	}
+	t.log.openAt(label, start)
+}
+
 // endSpan ends the innermost open span. It does nothing unless a log is
 // attached.
 func (t *Tape) endSpan() {

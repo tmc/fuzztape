@@ -47,12 +47,22 @@ func OneOf[V any](gens ...Gen[V]) Gen[V] {
 	if len(gens) == 0 {
 		panic("fuzztape: OneOf called with no generators")
 	}
-	return func(t *Tape) V { return gens[t.IntN(len(gens))](t) }
+	return func(t *Tape) V {
+		t.startSpan("OneOf")
+		v := gens[t.IntN(len(gens))](t)
+		t.endSpan()
+		return v
+	}
 }
 
 // Map returns a generator that yields f applied to g's values.
 func Map[A, B any](g Gen[A], f func(A) B) Gen[B] {
-	return func(t *Tape) B { return f(g(t)) }
+	return func(t *Tape) B {
+		t.startSpan("Map")
+		v := g(t)
+		t.endSpan()
+		return f(v)
+	}
 }
 
 // Or returns a generator that defers to g or one of alts.
@@ -66,10 +76,14 @@ func (g Gen[V]) Or(alts ...Gen[V]) Gen[V] {
 func SliceOf[V any](g Gen[V], max int) Gen[[]V] {
 	n := lengths("SliceOf", max)
 	return func(t *Tape) []V {
+		t.startSpan("SliceOf")
 		out := make([]V, t.IntN(n))
 		for i := range out {
+			t.startSpan("elem")
 			out[i] = g(t)
+			t.endSpan()
 		}
+		t.endSpan()
 		return out
 	}
 }

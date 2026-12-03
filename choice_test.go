@@ -302,3 +302,121 @@ func TestSpans(t *testing.T) {
 		t.Errorf("spans = %+v, want %+v", tape.log.spans, want)
 	}
 }
+
+// spanMachine is a machine whose ops reach every way an op can end:
+// applied, rejected after drawing, failed by Fatalf, and panicked.
+func spanMachine() Machine[*[]int] {
+	return Machine[*[]int]{
+		Init: func(t *T) *[]int {
+			s := make([]int, 0, t.IntN(4))
+			return &s
+		},
+		Ops: []Op[*[]int]{
+			NewOp("push", IntRange(0, 9), func(t *T, s *[]int, v int) { *s = append(*s, v) }),
+			NewRecordedOp("pushMany", SliceOf(OneOf(IntRange(0, 3), Const(5)), 3), func(v []int) string { return fmt.Sprint(v) },
+				func(t *T, s *[]int, v []int) { *s = append(*s, v...) }),
+			{Name: "pop", Apply: func(t *T, s *[]int) {
+				if t.Bool() && len(*s) == 0 {
+					t.Rejectf("empty")
+				}
+				if len(*s) > 0 {
+					*s = (*s)[:len(*s)-1]
+				}
+			}},
+			{Name: "check", Apply: func(t *T, s *[]int) {
+				if t.IntN(50) == 49 {
+					t.Fatalf("drew 49 with %d elements", len(*s))
+				}
+			}},
+			{Name: "boom", Apply: func(t *T, s *[]int) {
+				if t.Byte() == 0xff {
+					panic("boom")
+				}
+			}},
+		},
+	}
+}
+
+// TestChoiceLogMachineIdentity checks that a machine executes the same
+// with a log attached, and that the log's top-level spans are its ops:
+// one per record, labelled with its name, starting at its split.
+func TestChoiceLogMachineIdentity(t *testing.T) {
+	m := spanMachine()
+	var failed, panicked, ops int
+	for name, data := range identityInputs(t) {
+		var offSplits, onSplits []int
+		off := m.exec1(data, &offSplits, nil)
+		log := new(choiceLog)
+		on := m.exec1(data, &onSplits, log)
+		if !slices.Equal(off.Records, on.Records) || !slices.Equal(offSplits, onSplits) || fmt.Sprint(off.Failure) != fmt.Sprint(on.Failure) {
+			t.Fatalf("%s: execution differs with the log on:\noff: %+v %v %v\non:  %+v %v %v", name, off.Records, offSplits, off.Failure, on.Records, onSplits, on.Failure)
+		}
+		if off.Failure != nil {
+			failed++
+			if strings.Contains(off.Failure.Message, "panicked") {
+				panicked++
+			}
+			if !off.Failure.sameAs(on.Failure) {
+				t.Fatalf("%s: failure identity differs with the log on", name)
+			}
+		}
+		if len(log.open) != 0 {
+			t.Fatalf("%s: %d spans left open after %v", name, len(log.open), on.Failure)
+		}
+		var top []span
+		for _, s := range log.spans {
+			if s.depth == 0 {
+				top = append(top, s)
+			}
+		}
+		if len(top) != len(on.Records) {
+			t.Fatalf("%s: %d top-level spans, %d records", name, len(top), len(on.Records))
+		}
+		ops += len(top)
+		for i, s := range top {
+			if s.label != on.Records[i].Name {
+				t.Fatalf("%s: span %d labelled %q, record is %q", name, i, s.label, on.Records[i].Name)
+			}
+			if s.start >= s.end {
+				t.Fatalf("%s: op span %d %q is empty; it must hold at least the choice that selected it", name, i, s.label)
+			}
+			if c := log.choices[s.start]; c.off != onSplits[i] || c.kind != intNChoice {
+				t.Fatalf("%s: op span %d starts at a %v choice at offset %d, split is %d", name, i, c.kind, c.off, onSplits[i])
+			}
+		}
+	}
+	t.Logf("%d op spans checked; %d inputs failed the machine, %d of them by panicking", ops, failed, panicked)
+	if panicked == 0 || failed == panicked {
+		t.Error("the inputs did not both panic and call Fatalf: an unwinding path was not checked")
+	}
+}
+
+func TestGenSpans(t *testing.T) {
+	// SliceOf of length 2 (IntN(4): selector 4, then 8 bytes of 2),
+	// whose elements are OneOf branch 0 (selector 0), then IntRange
+	// drawing 1 (selector 1).
+	data := []byte{4, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1}
+	tape := New(data)
+	tape.log = new(choiceLog)
+	got := SliceOf(OneOf(IntRange(0, 3), Const(9)), 3)(tape)
+	if !slices.Equal(got, []int{1, 1}) {
+		t.Fatalf("decoded %v, want [1 1]", got)
+	}
+	want := []span{
+		{label: "SliceOf", start: 0, end: 5, depth: 0},
+		{label: "elem", start: 1, end: 3, depth: 1},
+		{label: "OneOf", start: 1, end: 3, depth: 2},
+		{label: "elem", start: 3, end: 5, depth: 1},
+		{label: "OneOf", start: 3, end: 5, depth: 2},
+	}
+	if !slices.Equal(tape.log.spans, want) {
+		t.Errorf("spans:\ngot  %+v\nwant %+v", tape.log.spans, want)
+	}
+
+	tape = New([]byte{5})
+	tape.log = new(choiceLog)
+	Map(IntRange(0, 9), func(v int) int { return -v })(tape)
+	if want := []span{{label: "Map", start: 0, end: 1}}; !slices.Equal(tape.log.spans, want) {
+		t.Errorf("Map spans = %+v, want %+v", tape.log.spans, want)
+	}
+}

@@ -470,6 +470,9 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		// the last op; one that was already unwinding keeps its own
 		// attribution, because runCleanups returns normally under it
 		// and the phase is restored below.
+		// An op that ended the sequence — by Fatalf or a panic — left
+		// its span open.
+		t.closeSpans(0)
 		e.mu.Lock()
 		phase, op := e.phase, e.op
 		e.phase, e.op = PhaseCleanup, len(e.result.Records)-1
@@ -533,6 +536,9 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		if splits != nil {
 			*splits = append(*splits, t.Pos())
 		}
+		// The op's span starts at the choice that selects it, so
+		// that deleting the span deletes the whole op.
+		start := t.mark()
 		w := t.IntN(total)
 		var op *Op[S]
 		for _, candidate := range enabled {
@@ -542,6 +548,7 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 				break
 			}
 		}
+		t.startSpanAt(op.Name, start)
 
 		e.mu.Lock()
 		e.result.Records = append(e.result.Records, Record{Name: op.Name, Outcome: Applied})
@@ -549,6 +556,7 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		e.phase, e.op, e.failed = PhaseApply, len(e.result.Records)-1, false
 		e.mu.Unlock()
 		reason, ok := apply(t, op, s)
+		t.closeSpans(0)
 		e.mu.Lock()
 		if !ok {
 			if !e.failed {
