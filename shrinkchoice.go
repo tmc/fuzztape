@@ -1,0 +1,492 @@
+package fuzztape
+
+import (
+	"bytes"
+	"cmp"
+	"slices"
+)
+
+// shrinkChoiceEnv opts a test binary into the choice-level shrinker: set
+// FUZZTAPE_SHRINK=choice. It is a spike switch, not an API.
+const shrinkChoiceEnv = "FUZZTAPE_SHRINK"
+
+// choiceBudget bounds the attempts the choice passes make before the byte
+// passes run as a fallback.
+const choiceBudget = 600
+
+// A choiceShrinker shrinks a failing input by editing the choices it
+// decodes to rather than its bytes. Each edit rewrites one choice, or
+// deletes the bytes of a span or a run of choices, and is kept only if the
+// result still fails the same way and is smaller in shortlex order on the
+// decoded choices (see shrinkKey).
+//
+// The passes adapt ideas from Hypothesis's shrinker
+// (hypothesis/src/hypothesis/internal/conjecture/shrinker.py, read at
+// b187b52): value minimization is its minimize_individual_choices, whose
+// lowering of a size choice followed by deletion of a span after it is
+// the reverse of the count-lowering here in deleteSpans; lowering equal
+// values together is its minimize_duplicated_choices; the adjacent swap
+// is a narrow form of its reorder_spans, which also sorts; and the pair
+// pass is its redistribute_numeric_pairs. No code is shared. The encoding
+// is fuzztape's own, which is what lets an edited choice be written back
+// to bytes (see encodeChoice).
+type choiceShrinker struct {
+	data []byte
+	log  *choiceLog
+	key  shrinkKey
+
+	// run executes d with a choice log attached and reports whether it
+	// fails the way the original input did.
+	run      func(d []byte) (*choiceLog, bool)
+	attempts int
+	budget   int
+}
+
+// A shrinkKey orders inputs for shrinking: fewer choices first, then the
+// decoded values compared in order, then fewer bytes, then the bytes. It
+// is a total order, so a sequence of accepted edits ends, and ordering by
+// values rather than bytes is what makes 1000 smaller than 2^20, whose
+// IntN encoding is eight bytes shorter.
+type shrinkKey struct {
+	values []uint64
+	data   []byte
+}
+
+func keyOf(log *choiceLog, data []byte) shrinkKey {
+	v := make([]uint64, len(log.choices))
+	for i, c := range log.choices {
+		v[i] = c.value
+	}
+	return shrinkKey{values: v, data: data}
+}
+
+func (a shrinkKey) less(b shrinkKey) bool {
+	if c := cmp.Compare(len(a.values), len(b.values)); c != 0 {
+		return c < 0
+	}
+	if c := slices.Compare(a.values, b.values); c != 0 {
+		return c < 0
+	}
+	if c := cmp.Compare(len(a.data), len(b.data)); c != 0 {
+		return c < 0
+	}
+	return bytes.Compare(a.data, b.data) < 0
+}
+
+// newChoiceShrinker returns a shrinker for data, which must fail. It costs
+// one attempt, to record data's choices.
+func newChoiceShrinker(data []byte, budget int, run func([]byte) (*choiceLog, bool)) (*choiceShrinker, bool) {
+	s := &choiceShrinker{data: data, run: run, budget: budget}
+	s.attempts++
+	log, ok := run(data)
+	if !ok {
+		return nil, false
+	}
+	s.log, s.key = log, keyOf(log, data)
+	return s, true
+}
+
+// try runs d and keeps it if it fails the same way and is smaller.
+func (s *choiceShrinker) try(d []byte) bool {
+	if s.attempts >= s.budget {
+		return false
+	}
+	s.attempts++
+	log, ok := s.run(d)
+	if !ok {
+		return false
+	}
+	k := keyOf(log, d)
+	if !k.less(s.key) {
+		return false
+	}
+	s.data, s.log, s.key = d, log, k
+	return true
+}
+
+func (s *choiceShrinker) spent() bool { return s.attempts >= s.budget }
+
+// shrink runs the passes until a round improves nothing or the budget is
+// spent, and returns the smallest failing input found.
+func (s *choiceShrinker) shrink() []byte {
+	for !s.spent() {
+		before := s.key
+		s.trim()
+		s.deleteSpans()
+		s.minimizeChoices()
+		s.minimizeDuplicates()
+		s.minimizeBytes()
+		s.swapSpans()
+		s.redistribute()
+		if !s.key.less(before) {
+			break
+		}
+	}
+	return s.data
+}
+
+// end returns the offset just past the bytes choices [i, j) consumed.
+func (s *choiceShrinker) end(j int) int {
+	c := s.log.choices[j-1]
+	return c.off + c.n
+}
+
+// trim drops input the decoding never read, and rewrites every choice in
+// its shortest encoding, which decodes to the same values.
+func (s *choiceShrinker) trim() {
+	if len(s.log.choices) == 0 {
+		s.try(nil)
+		return
+	}
+	d := s.data[:s.end(len(s.log.choices))]
+	var out []byte
+	for _, c := range s.log.choices {
+		enc, ok := s.encode(d, c, c.value)
+		if !ok {
+			out = append(out, d[c.off:c.off+c.n]...)
+			continue
+		}
+		out = append(out, enc...)
+	}
+	if !s.try(out) && len(d) < len(s.data) {
+		s.try(d)
+	}
+}
+
+// encode returns the bytes for c set to v, keeping the leading contents of
+// a bytes choice. It reports false for a choice with no bytes in the input,
+// which past the end of the input is already zero and minimal.
+func (s *choiceShrinker) encode(d []byte, c choice, v uint64) ([]byte, bool) {
+	if c.n == 0 {
+		return nil, false
+	}
+	enc, ok := encodeChoice(c, v)
+	if !ok {
+		return nil, false
+	}
+	if c.kind == bytesChoice {
+		start, end := content(d, c)
+		copy(enc[len(enc)-int(v):], d[start:end])
+	}
+	return enc, true
+}
+
+// content returns the range of the input holding the contents of bytes
+// choice c: after its length, which is one selector byte or a selector and
+// eight more, and short of value bytes if the input ran out.
+func content(d []byte, c choice) (start, end int) {
+	h := 1
+	if c.n > 0 && d[c.off] >= 4 {
+		h = 9
+	}
+	return min(c.off+h, c.off+c.n), c.off + c.n
+}
+
+// with returns the input with choice i set to v.
+func (s *choiceShrinker) with(i int, v uint64) ([]byte, bool) {
+	c := s.log.choices[i]
+	enc, ok := s.encode(s.data, c, v)
+	if !ok {
+		return nil, false
+	}
+	return slices.Concat(s.data[:c.off], enc, s.data[c.off+c.n:]), true
+}
+
+// cut returns the input without the bytes of choices [i, j).
+func (s *choiceShrinker) cut(i, j int) []byte {
+	return slices.Concat(s.data[:s.log.choices[i].off], s.data[s.end(j):])
+}
+
+// parent returns the index of the span enclosing span k one level up, or -1.
+func (s *choiceShrinker) parent(k int) int {
+	sp := s.log.spans[k]
+	for p := k - 1; p >= 0; p-- {
+		q := s.log.spans[p]
+		if q.depth == sp.depth-1 && q.start <= sp.start && sp.end <= q.end {
+			return p
+		}
+	}
+	return -1
+}
+
+// deleteSpans deletes whole spans — ops, slice elements, generator draws —
+// last to first. A span inside a collection is usually counted by the
+// collection's first choice, its length, so if the plain deletion does not
+// hold the pass also tries it with that count lowered by one: otherwise the
+// collection reads the next element's bytes as the deleted one.
+func (s *choiceShrinker) deleteSpans() {
+	for k := len(s.log.spans) - 1; k >= 0 && !s.spent(); k-- {
+		if k >= len(s.log.spans) {
+			continue
+		}
+		sp := s.log.spans[k]
+		if sp.end <= sp.start || sp.end > len(s.log.choices) {
+			continue
+		}
+		if s.try(s.cut(sp.start, sp.end)) {
+			continue
+		}
+		p := s.parent(k)
+		if p < 0 {
+			continue
+		}
+		lc := s.log.spans[p].start
+		c := s.log.choices[lc]
+		if lc >= sp.start || c.value == 0 || c.kind != intNChoice {
+			continue
+		}
+		enc, ok := s.encode(s.data, c, c.value-1)
+		if !ok {
+			continue
+		}
+		s.try(slices.Concat(s.data[:c.off], enc, s.data[c.off+c.n:s.log.choices[sp.start].off], s.data[s.end(sp.end):]))
+	}
+}
+
+// minimizeChoices lowers each choice to the smallest value that still
+// fails: zero first, then a binary search between the largest value known
+// to pass and the smallest known to fail. The search assumes failure is
+// monotone in the value, which it often is not; it still only ever keeps a
+// value that fails.
+func (s *choiceShrinker) minimizeChoices() {
+	for i := 0; i < len(s.log.choices) && !s.spent(); i++ {
+		s.minimize(i)
+	}
+}
+
+func (s *choiceShrinker) minimize(i int) {
+	c := s.log.choices[i]
+	if c.n == 0 || c.value == 0 {
+		return
+	}
+	if d, ok := s.with(i, 0); ok && s.try(d) {
+		return
+	}
+	lo, hi := uint64(0), c.value
+	for hi-lo > 1 && !s.spent() && i < len(s.log.choices) {
+		mid := lo + (hi-lo)/2
+		d, ok := s.with(i, mid)
+		if ok && s.try(d) {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+}
+
+// minimizeBytes lowers each content byte of a bytes choice, zero first and
+// then by binary search, as minimizeChoices does for whole values.
+func (s *choiceShrinker) minimizeBytes() {
+	for i := 0; i < len(s.log.choices) && !s.spent(); i++ {
+		c := s.log.choices[i]
+		if c.kind != bytesChoice {
+			continue
+		}
+		s.deleteContent(i)
+		if i >= len(s.log.choices) || s.log.choices[i].kind != bytesChoice {
+			continue
+		}
+		c = s.log.choices[i]
+		start, end := content(s.data, c)
+		for p := start; p < end && !s.spent(); p++ {
+			b := s.data[p]
+			if b == 0 {
+				continue
+			}
+			set := func(v byte) []byte {
+				d := slices.Clone(s.data)
+				d[p] = v
+				return d
+			}
+			if s.try(set(0)) {
+				continue
+			}
+			lo, hi := byte(0), b
+			for hi-lo > 1 && !s.spent() {
+				mid := lo + (hi-lo)/2
+				if s.try(set(mid)) {
+					hi = mid
+				} else {
+					lo = mid
+				}
+			}
+		}
+	}
+}
+
+// swapSpans exchanges adjacent sibling spans with the same label, which
+// sorts a run of like ops or elements toward their smallest order.
+func (s *choiceShrinker) swapSpans() {
+	for k := 0; k+1 < len(s.log.spans) && !s.spent(); k++ {
+		a := s.log.spans[k]
+		for m := k + 1; m < len(s.log.spans); m++ {
+			b := s.log.spans[m]
+			if b.start < a.end {
+				continue
+			}
+			if b.start == a.end && b.depth == a.depth && b.label == a.label && a.end > a.start && b.end > b.start {
+				ao := s.log.choices[a.start].off
+				s.try(slices.Concat(s.data[:ao], s.spanBytes(b), s.spanBytes(a), s.data[s.end(b.end):]))
+			}
+			break
+		}
+	}
+}
+
+// spanBytes returns the encoding of span sp's choices, written out in full
+// where the input ran out: a span moved away from the end of the input
+// would otherwise read its missing bytes from whatever follows it.
+func (s *choiceShrinker) spanBytes(sp span) []byte {
+	var out []byte
+	for _, c := range s.log.choices[sp.start:sp.end] {
+		if !c.over {
+			out = append(out, s.data[c.off:c.off+c.n]...)
+			continue
+		}
+		enc, ok := encodeChoice(c, c.value)
+		if !ok {
+			return nil
+		}
+		if c.kind == bytesChoice && c.n > 0 {
+			start, end := content(s.data, c)
+			copy(enc[len(enc)-int(c.value):], s.data[start:end])
+		}
+		out = append(out, enc...)
+	}
+	return out
+}
+
+// redistribute moves value from an earlier integer choice to a later one
+// of the same kind within a short window: lowering the first by d and
+// raising the second by d keeps a sum constraint satisfied while making
+// the sequence smaller, which minimizing each value alone cannot do. It
+// keeps the largest d that fails, by binary search.
+func (s *choiceShrinker) redistribute() {
+	const window = 8
+	for i := 0; i < len(s.log.choices) && !s.spent(); i++ {
+		for j := i + 1; j < min(i+window, len(s.log.choices)) && !s.spent(); j++ {
+			if i >= len(s.log.choices) || j >= len(s.log.choices) {
+				return
+			}
+			a, b := s.log.choices[i], s.log.choices[j]
+			if a.kind != intNChoice || b.kind != intNChoice || a.bound != b.bound || a.value == 0 || a.n == 0 || b.n == 0 {
+				continue
+			}
+			move := func(d uint64) bool {
+				if b.value+d >= b.bound {
+					return false
+				}
+				eb, ok := s.encode(s.data, b, b.value+d)
+				if !ok {
+					return false
+				}
+				ea, ok := s.encode(s.data, a, a.value-d)
+				if !ok {
+					return false
+				}
+				return s.try(slices.Concat(s.data[:a.off], ea, s.data[a.off+a.n:b.off], eb, s.data[b.off+b.n:]))
+			}
+			lo, hi := uint64(0), a.value // largest moved so far, and above it
+			if move(hi) {
+				continue
+			}
+			for hi-lo > 1 && !s.spent() {
+				mid := lo + (hi-lo)/2
+				if move(mid - lo) {
+					// The choices moved by mid-lo; rebase the search on
+					// them, unless the move changed what decodes there.
+					if j >= len(s.log.choices) {
+						return
+					}
+					a, b = s.log.choices[i], s.log.choices[j]
+					if a.kind != intNChoice || b.kind != intNChoice || a.bound != b.bound {
+						break
+					}
+					lo = mid
+				} else {
+					hi = mid
+				}
+			}
+		}
+	}
+}
+
+// deleteContent deletes single content bytes of bytes choice i, last to
+// first, shortening its length to match.
+func (s *choiceShrinker) deleteContent(i int) {
+	for k := int(s.log.choices[i].value) - 1; k >= 0 && !s.spent(); k-- {
+		if i >= len(s.log.choices) {
+			return
+		}
+		c := s.log.choices[i]
+		if c.kind != bytesChoice || k >= int(c.value) {
+			return
+		}
+		start, end := content(s.data, c)
+		if start+k >= end {
+			continue
+		}
+		enc, ok := encodeChoice(c, c.value-1)
+		if !ok {
+			return
+		}
+		rest := slices.Concat(s.data[start:start+k], s.data[start+k+1:end])
+		copy(enc[len(enc)-int(c.value-1):], rest)
+		s.try(slices.Concat(s.data[:c.off], enc, s.data[c.off+c.n:]))
+	}
+}
+
+// minimizeDuplicates lowers every choice holding the same value together,
+// for each value two or more choices of one kind and bound share. Equal
+// values are often equal because the failure needs them to be — a key
+// written and then read — and lowering either alone breaks the failure.
+// It adapts Hypothesis's minimize_duplicated_choices.
+func (s *choiceShrinker) minimizeDuplicates() {
+	type group struct {
+		kind  choiceKind
+		bound uint64
+		value uint64
+	}
+	seen := map[group]int{}
+	var order []group
+	for _, c := range s.log.choices {
+		if c.n == 0 || c.value == 0 {
+			continue
+		}
+		g := group{c.kind, c.bound, c.value}
+		if seen[g]++; seen[g] == 2 {
+			order = append(order, g)
+		}
+	}
+	for _, g := range order {
+		set := func(v uint64) bool {
+			d := s.data
+			ok := false
+			for i := len(s.log.choices) - 1; i >= 0; i-- {
+				c := s.log.choices[i]
+				if c.n == 0 || c.kind != g.kind || c.bound != g.bound || c.value != g.value {
+					continue
+				}
+				enc, encOK := s.encode(d, c, v)
+				if !encOK {
+					return false
+				}
+				d = slices.Concat(d[:c.off], enc, d[c.off+c.n:])
+				ok = true
+			}
+			return ok && s.try(d)
+		}
+		if s.spent() || set(0) {
+			continue
+		}
+		lo, hi := uint64(0), g.value
+		for hi-lo > 1 && !s.spent() {
+			mid := lo + (hi-lo)/2
+			if set(mid) {
+				hi, g.value = mid, mid
+			} else {
+				lo = mid
+			}
+		}
+	}
+}

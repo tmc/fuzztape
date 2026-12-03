@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/rand"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -35,7 +36,9 @@ type benchCase struct {
 	larger []byte
 
 	exec   func(data []byte) Result
-	shrink func(t *testing.T, data []byte) []byte
+	shrink func(t *testing.T, data []byte, choices bool) []byte
+	// key returns the shrink order key of data's decoding.
+	key func(data []byte) shrinkKey
 	// execs returns the number of executions since the last call, by
 	// counting Init.
 	execs func() int
@@ -53,8 +56,17 @@ func newBenchCase[S any](name, want string, m Machine[S], minimal, larger []byte
 		passing: passing,
 		larger:  larger,
 		exec:    func(data []byte) Result { return m.exec1(data, nil, nil) },
-		shrink:  func(t *testing.T, data []byte) []byte { return m.shrink(t, data, nil) },
-		execs:   func() int { c := n; n = 0; return c },
+		shrink: func(t *testing.T, data []byte, choices bool) []byte {
+			m := m
+			m.choiceShrink = choices
+			return m.shrink(t, data, nil)
+		},
+		key: func(data []byte) shrinkKey {
+			log := new(choiceLog)
+			m.exec1(data, nil, log)
+			return keyOf(log, data)
+		},
+		execs: func() int { c := n; n = 0; return c },
 	}
 }
 
@@ -282,6 +294,25 @@ func benchCases() []benchCase {
 		},
 	}
 
+	// Two ops whose slices must differ in length, one of at least two
+	// elements: the minimum puts the shorter first, which only reordering
+	// whole ops reaches once each slice is minimal.
+	type lens struct{ seen []int }
+	order := Machine[*lens]{
+		Init: func(*T) *lens { return new(lens) },
+		Ops: []Op[*lens]{
+			NewRecordedOp("add", SliceOf(IntRange(0, 9), 3), func(v []int) string { return fmt.Sprint(v) },
+				func(t *T, s *lens, v []int) {
+					for _, n := range s.seen {
+						if n >= 1 && len(v) >= 1 && max(n, len(v)) >= 2 && n != len(v) {
+							t.Fatalf("lengths %d and %d", n, len(v))
+						}
+					}
+					s.seen = append(s.seen, len(v))
+				}),
+		},
+	}
+
 	op := []byte{0} // selects the only enabled op, or op 0 of several
 	return []benchCase{
 		newBenchCase("int>=1000", "push(1000)", bigint,
@@ -327,6 +358,11 @@ func benchCases() []benchCase {
 			cat(op, encInt(6, 11), op, op, op, op, op, op, op),
 			cat(op, encInt(3, 11), op, op, op),
 			cat(op, encInt(2, 11), op, op, op, op)),
+		newBenchCase("order", "add([0]) add([0 0])", order,
+			[]byte{0, 1, 0, 0, 3, 0, 0},
+			[]byte{0, 3, 0, 0, 0, 1, 0},
+			[]byte{0, 1, 0, 0, 1, 0},
+			[]byte{0, 0, 0, 3, 0, 0}),
 		newBenchCase("bools", "flip(true) flip(true) flip(true)", bools,
 			[]byte{0, 1, 0, 1, 0, 1},
 			[]byte{0, 1, 0, 0, 0, 1, 0, 1, 0, 1},
@@ -396,20 +432,24 @@ type shrinkRun struct {
 	minimal  bool
 }
 
-// runShrinks shrinks benchSeeds failing inputs of c, checking that each
-// result still fails the same way as the input it came from.
-func runShrinks(t *testing.T, c benchCase) []shrinkRun {
+// runShrinks shrinks benchSeeds failing inputs of c, with the choice-level
+// shrinker or the byte-level one, checking that each result still fails
+// the same way as the input it came from.
+func runShrinks(t *testing.T, c benchCase, choices bool) []shrinkRun {
 	var runs []shrinkRun
 	for _, in := range failingInputs(t, c, benchSeeds) {
 		want := c.exec(in).Failure
 		c.execs()
 		start := time.Now()
-		out := c.shrink(t, in)
+		out := c.shrink(t, in, choices)
 		elapsed := time.Since(start)
 		attempts := c.execs()
 		res := c.exec(out)
 		if !want.sameAs(res.Failure) {
 			t.Errorf("%s: shrunk %x to %x, which fails as %v; want %v", c.name, in, out, res.Failure, want)
+		}
+		if choices && c.key(in).less(c.key(out)) {
+			t.Errorf("%s: choice shrinker grew %x to %x", c.name, in, out)
 		}
 		runs = append(runs, shrinkRun{
 			in:       in,
@@ -424,22 +464,32 @@ func runShrinks(t *testing.T, c benchCase) []shrinkRun {
 	return runs
 }
 
-// TestShrinkBench shrinks every planted bug's failing inputs and logs a
-// table: final size and op count, attempts, and wall time as medians over
-// the seeds, and how many reached the known minimum. Run it with -v to
-// see the table; it asserts only that shrinking preserves the failure.
+// TestShrinkBench shrinks every planted bug's failing inputs with the byte
+// shrinker and the choice shrinker, and logs a table for each: final size
+// and op count, attempts, and wall time as medians over the seeds, and how
+// many reached the known minimum. Run it with -v to see the tables; it
+// asserts only that shrinking preserves the failure.
 func TestShrinkBench(t *testing.T) {
+	for _, mode := range []struct {
+		name    string
+		choices bool
+	}{{"bytes", false}, {"choices", true}} {
+		t.Run(mode.name, func(t *testing.T) { shrinkBench(t, mode.choices) })
+	}
+}
+
+func shrinkBench(t *testing.T, choices bool) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%-11s %7s %6s %5s %8s %9s  %s\n", "case", "min", "bytes", "ops", "attempts", "time", "drawn (seed 0)")
 	total := 0
 	for _, c := range benchCases() {
-		runs := runShrinks(t, c)
+		runs := runShrinks(t, c, choices)
 		k := 0
 		for _, r := range runs {
 			if r.minimal {
 				k++
 			}
-			t.Logf("%s: %d->%d bytes, %d attempts, %v: %s", c.name, len(r.in), len(r.out), r.attempts, r.elapsed, r.drawn)
+			t.Logf("%s: %d->%d bytes, %d attempts, %v: %s [%x]", c.name, len(r.in), len(r.out), r.attempts, r.elapsed, r.drawn, r.out)
 		}
 		total += k
 		med := func(f func(shrinkRun) int) int {
@@ -459,4 +509,225 @@ func TestShrinkBench(t *testing.T) {
 	}
 	fmt.Fprintf(&b, "minimum reached: %d of %d", total, len(benchCases())*benchSeeds)
 	t.Logf("shrink benchmark (medians over %d seeds per case)\n%s", benchSeeds, b.String())
+}
+
+// TestChoiceShrinkMinimum checks that the choice shrinker reaches each
+// planted bug's known minimum from at least 9 of 10 seeds, in no more bytes
+// than the hand encoding of it.
+func TestChoiceShrinkMinimum(t *testing.T) {
+	for _, c := range benchCases() {
+		k := 0
+		var missed []string
+		for _, r := range runShrinks(t, c, true) {
+			if r.minimal && len(r.out) > len(c.minimal) {
+				t.Errorf("%s: choice shrinker reached the minimum in %d bytes, %x; want at most %d", c.name, len(r.out), r.out, len(c.minimal))
+			}
+			if r.minimal {
+				k++
+			} else {
+				missed = append(missed, r.drawn)
+			}
+		}
+		if k < benchSeeds-1 {
+			t.Errorf("%s: choice shrinker reached %q from %d of %d seeds; missed with %q", c.name, c.want, k, benchSeeds, missed)
+		}
+	}
+}
+
+func TestShrinkKeyLess(t *testing.T) {
+	key := func(data string, values ...uint64) shrinkKey { return shrinkKey{values: values, data: []byte(data)} }
+	tests := []struct {
+		name string
+		a, b shrinkKey
+		want bool
+	}{
+		{"fewer choices", key("xxxx", 9), key("x", 0, 0), true},
+		{"more choices", key("x", 0, 0), key("xxxx", 9), false},
+		{"smaller value", key("xxxxxxxxx", 1000), key("x", 1<<20), true},
+		{"later value", key("", 1, 2), key("", 1, 3), true},
+		{"fewer bytes", key("ab", 1), key("abc", 1), true},
+		{"smaller bytes", key("aa", 1), key("ab", 1), true},
+		{"equal", key("ab", 1), key("ab", 1), false},
+	}
+	for _, tt := range tests {
+		if got := tt.a.less(tt.b); got != tt.want {
+			t.Errorf("%s: less = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// twoSites is a machine with failures at three sites, and ops that make
+// different numbers of choices. Sites B and C fire on a(0) and c(0, 0),
+// edits every value pass tries, and a(0) is smaller than site A's minimum
+// in the choice order, so a shrinker that crossed from one failure to
+// another would land there. It was written after the passes were, and
+// they were not tuned on it.
+func twoSites() benchCase {
+	type st struct{ b int }
+	pair := func(t *Tape) [2]int { return [2]int{IntRange(0, 10)(t), IntRange(0, 10)(t)} }
+	m := Machine[*st]{
+		Init: func(*T) *st { return new(st) },
+		Ops: []Op[*st]{
+			NewRecordedOp("a", IntRange(0, 100), func(v int) string { return fmt.Sprint(v) }, func(t *T, s *st, v int) {
+				if v == 0 {
+					t.Fatalf("site B")
+				}
+				if s.b > 0 && v >= 70 {
+					t.Fatalf("site A: %d", v)
+				}
+			}),
+			{Name: "b", Apply: func(_ *T, s *st) { s.b++ }},
+			NewRecordedOp("c", pair, func(v [2]int) string { return fmt.Sprint(v[0], v[1]) }, func(t *T, _ *st, v [2]int) {
+				if v == [2]int{} {
+					t.Fatalf("site C")
+				}
+			}),
+			NewRecordedOp("d", func(t *Tape) []byte { return t.Bytes(4) }, func(b []byte) string { return fmt.Sprintf("%x", b) },
+				func(*T, *st, []byte) {}),
+		},
+	}
+	return newBenchCase("two-sites", "b a(70)", m, []byte{1, 0, 4, 70, 0, 0, 0, 0, 0, 0, 0}, nil)
+}
+
+// TestShrinkIdentity shrinks 200 inputs that fail at site A of twoSites
+// with both shrinkers, and checks that every result still fails at site A.
+// It logs how many reached the minimum, as a case held out from tuning.
+func TestShrinkIdentity(t *testing.T) {
+	c := twoSites()
+	if res := c.exec(c.minimal); res.Failure == nil || render(res) != c.want {
+		t.Fatalf("minimal input decodes to %q, failure %v; want %q to fail", render(res), res.Failure, c.want)
+	}
+	var ins [][]byte
+	rng := rand.New(rand.NewSource(2))
+	for len(ins) < 200 {
+		data := make([]byte, 16+rng.Intn(496))
+		rng.Read(data)
+		if f := c.exec(data).Failure; f != nil && f.format == "site A: %d" {
+			ins = append(ins, data)
+		}
+	}
+	for _, choices := range []bool{false, true} {
+		reached, attempts := 0, 0
+		start := time.Now()
+		for _, in := range ins {
+			want := c.exec(in).Failure
+			c.execs()
+			out := c.shrink(t, in, choices)
+			attempts += c.execs()
+			res := c.exec(out)
+			if !want.sameAs(res.Failure) {
+				t.Errorf("choices=%v: shrunk %x to %x (%s), which fails as %v; want %v", choices, in, out, render(res), res.Failure, want)
+			}
+			if render(res) == c.want {
+				reached++
+			}
+		}
+		t.Logf("choices=%v: minimum %q reached %d of %d, %d attempts, %v", choices, c.want, reached, len(ins), attempts, time.Since(start).Round(time.Millisecond))
+	}
+}
+
+// bubbleCases are planted bugs in Bubble machines: one found through
+// virtual time, one through a goroutine the sequence leaves blocked,
+// which only the bubble's exit check reports.
+func bubbleCases() []struct {
+	name, want string
+	m          Machine[*int]
+} {
+	str := func(v int) string { return fmt.Sprint(v) }
+	noop := Op[*int]{Name: "noop", Apply: func(*T, *int) {}}
+	sleep := Machine[*int]{
+		Bubble: true,
+		Init:   func(*T) *int { return new(int) },
+		Ops: []Op[*int]{noop,
+			NewRecordedOp("sleep", IntRange(0, 1<<20), str, func(t *T, _ *int, ms int) {
+				start := time.Now()
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+				if time.Since(start) >= time.Second {
+					t.Fatalf("slept %v", time.Since(start))
+				}
+			}),
+		},
+	}
+	leak := Machine[*int]{
+		Bubble: true,
+		Init:   func(*T) *int { return new(int) },
+		Ops: []Op[*int]{noop,
+			NewRecordedOp("spawn", IntRange(0, 100), str, func(_ *T, _ *int, v int) {
+				if v >= 50 {
+					ch := make(chan int)
+					go func() { <-ch }()
+				}
+			}),
+		},
+	}
+	return []struct {
+		name, want string
+		m          Machine[*int]
+	}{
+		{"bubble-sleep", "sleep(1000)", sleep},
+		{"bubble-leak", "spawn(50)", leak},
+	}
+}
+
+// TestChoiceShrinkBubble shrinks seeded failing inputs of Bubble machines
+// with both shrinkers in a child process, where the failing subtests every
+// bubbled attempt reports cannot fail this test, and checks that the
+// choice shrinker keeps each failure and reaches its known minimum.
+func TestChoiceShrinkBubble(t *testing.T) {
+	const seeds = 5
+	if os.Getenv("FUZZTAPE_CANARY") == "1" {
+		for _, c := range bubbleCases() {
+			run := func(m Machine[*int], data []byte) Result {
+				var r Result
+				t.Run("run", func(t *testing.T) { m.runTape(t, data, false, nil, &r, nil, nil) })
+				return r
+			}
+			rng := rand.New(rand.NewSource(1))
+			for found := 0; found < seeds; {
+				in := make([]byte, 16+rng.Intn(496))
+				rng.Read(in)
+				want := run(c.m, in).Failure
+				if want == nil {
+					continue
+				}
+				found++
+				for _, choices := range []bool{false, true} {
+					m := c.m
+					m.choiceShrink = choices
+					out := m.shrink(t, in, nil)
+					res := run(c.m, out)
+					t.Logf("BUBBLE %s choices=%v same=%v minimal=%v bytes=%d drawn=%q",
+						c.name, choices, want.sameAs(res.Failure), render(res) == c.want, len(out), render(res))
+				}
+			}
+		}
+		return
+	}
+	out, _ := runChild(t, "^TestChoiceShrinkBubble$")
+	n := 0
+	reached := map[string]int{}
+	for line := range strings.SplitSeq(out, "\n") {
+		_, after, ok := strings.Cut(line, "BUBBLE ")
+		if !ok {
+			continue
+		}
+		n++
+		f := strings.Fields(after)
+		if !strings.Contains(after, "same=true") {
+			t.Errorf("shrinking changed the failure: %s", after)
+		}
+		if strings.Contains(after, "minimal=true") {
+			reached[f[0]+" "+f[1]]++
+		}
+		t.Log(after)
+	}
+	if n != 2*2*seeds {
+		t.Fatalf("child logged %d shrinks; want %d; output:\n%s", n, 2*2*seeds, out)
+	}
+	for _, c := range bubbleCases() {
+		if k := reached[c.name+" choices=true"]; k < seeds {
+			t.Errorf("%s: choice shrinker reached %q from %d of %d seeds", c.name, c.want, k, seeds)
+		}
+		t.Logf("%s: minimum reached bytes %d/%d, choices %d/%d", c.name, reached[c.name+" choices=false"], seeds, reached[c.name+" choices=true"], seeds)
+	}
 }

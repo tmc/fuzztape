@@ -161,6 +161,11 @@ type Machine[S any] struct {
 	// moment it happens. [Machine.Fuzz] is supervised by the fuzzing
 	// engine instead.
 	Stall time.Duration
+
+	// choiceShrink selects the choice-level shrinker (see
+	// choiceShrinker) for a machine without Bubble, as setting
+	// FUZZTAPE_SHRINK=choice does for every machine. It is a spike switch.
+	choiceShrink bool
 }
 
 // validate checks that m's configuration is well-formed before executing
@@ -198,7 +203,7 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		m.runTape(t, data, true, nil, nil, nil)
+		m.runTape(t, data, true, nil, nil, nil, nil)
 	})
 }
 
@@ -240,7 +245,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	for i := range iters {
 		data := make([]byte, 16+rng.Intn(496))
 		rng.Read(data)
-		if t.Run(fmt.Sprintf("case%04d", i), func(t *testing.T) { m.runTape(t, data, true, nil, nil, w) }) {
+		if t.Run(fmt.Sprintf("case%04d", i), func(t *testing.T) { m.runTape(t, data, true, nil, nil, w, nil) }) {
 			continue
 		}
 		m.reportFailure(t, data, w)
@@ -308,7 +313,7 @@ func (m Machine[S]) replaySeeds(t *testing.T, w *watchdog) bool {
 			ok = false
 			continue
 		}
-		if !t.Run("seed/"+e.Name(), func(t *testing.T) { m.runTape(t, data, true, nil, nil, w) }) {
+		if !t.Run("seed/"+e.Name(), func(t *testing.T) { m.runTape(t, data, true, nil, nil, w, nil) }) {
 			t.Logf("fuzztape: seed %s still fails; it is already minimal, so it is not reshrunk", path)
 			ok = false
 		}
@@ -344,7 +349,7 @@ func corpusEntries(dir string) ([]os.DirEntry, error) {
 // stacks are worth printing only for the input Run failed on, not for
 // the shrink attempts that follow, which by then are reporting the
 // leaks of every attempt before them.
-func (m Machine[S]) runTape(t *testing.T, data []byte, stacks bool, splits *[]int, out *Result, w *watchdog) {
+func (m Machine[S]) runTape(t *testing.T, data []byte, stacks bool, splits *[]int, out *Result, w *watchdog, log *choiceLog) {
 	// Registered first, so it runs last: the input has completed, for
 	// the watchdog's purposes, once everything else here has run.
 	defer w.tick()
@@ -373,17 +378,17 @@ func (m Machine[S]) runTape(t *testing.T, data []byte, stacks bool, splits *[]in
 		}
 	}()
 	if !m.Bubble {
-		m.runOps(t, data, &applied, splits, out)
+		m.runOps(t, data, &applied, splits, out, log)
 		return
 	}
-	synctest.Test(t, func(t *testing.T) { m.runOps(t, data, &applied, splits, out) })
+	synctest.Test(t, func(t *testing.T) { m.runOps(t, data, &applied, splits, out, log) })
 }
 
 // Replay runs one input against a fresh system, as a subtest of t, and
 // reports whether it passed. It is what a saved corpus file needs to be
 // re-run by hand, and what a generated reproduction case calls.
 func (m Machine[S]) Replay(t *testing.T, data []byte) bool {
-	return t.Run("replay", func(t *testing.T) { m.runTape(t, data, true, nil, nil, nil) })
+	return t.Run("replay", func(t *testing.T) { m.runTape(t, data, true, nil, nil, nil, nil) })
 }
 
 // Trace replays data against a fresh system and returns the names of
@@ -423,10 +428,10 @@ func (m Machine[S]) Trace(t *testing.T, data []byte) []string {
 // failure reporting runTape adds.
 func (m Machine[S]) runOpsMaybeBubbled(t *testing.T, data []byte, applied *[]string) {
 	if !m.Bubble {
-		m.runOps(t, data, applied, nil, nil)
+		m.runOps(t, data, applied, nil, nil, nil)
 		return
 	}
-	synctest.Test(t, func(t *testing.T) { m.runOps(t, data, applied, nil, nil) })
+	synctest.Test(t, func(t *testing.T) { m.runOps(t, data, applied, nil, nil, nil) })
 }
 
 // Splits reports the tape offsets at which the ops decoded from data
@@ -455,7 +460,7 @@ func (m Machine[S]) runOpsMaybeBubbled(t *testing.T, data []byte, applied *[]str
 // where Splits reported it on t. Splits will be removed in v0.5.0.
 func (m Machine[S]) Splits(t *testing.T, data []byte) []int {
 	var splits []int
-	t.Run("splits", func(t *testing.T) { m.runTape(t, data, false, &splits, nil, nil) })
+	t.Run("splits", func(t *testing.T) { m.runTape(t, data, false, &splits, nil, nil, nil) })
 	return splits
 }
 
@@ -482,7 +487,7 @@ func bubbleStacks() string {
 //
 // The execution itself is exec, shared with [Machine.Exec]; runOps only
 // supplies the test to report through and renders the history it accumulates.
-func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits *[]int, out *Result) {
+func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits *[]int, out *Result, log *choiceLog) {
 	var result Result
 	e := &execution[S]{
 		reporter: testReporter{tb: tb},
@@ -499,7 +504,9 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 			*out = result
 		}
 	}()
-	m.exec(&T{Tape: New(data), report: e}, e, splits)
+	tape := New(data)
+	tape.log = log
+	m.exec(&T{Tape: tape, report: e}, e, splits)
 }
 
 // shrink reduces a failing input while it keeps failing the same way:
@@ -521,13 +528,17 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 // If the original failure has no identity to preserve — the machine
 // failed in a way that recorded none — shrinking falls back to
 // accepting any failure, which is the previous behavior.
+//
+// With FUZZTAPE_SHRINK=choice, or choiceShrink set, a machine is shrunk
+// by choiceShrinker first, which edits decoded choices
+// rather than bytes, and then by the byte passes under its ordering.
 func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 	attempts := 0
 	// The identity to preserve, read from the input as it arrived.
 	var want *Failure
 	if m.Bubble {
 		var r Result
-		t.Run("shrink-origin", func(t *testing.T) { m.runTape(t, data, false, nil, &r, w) })
+		t.Run("shrink-origin", func(t *testing.T) { m.runTape(t, data, false, nil, &r, w, nil) })
 		want = r.Failure
 	} else {
 		want = m.exec1(data, nil, nil).Failure
@@ -551,29 +562,65 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 		}
 		return want.sameAs(got)
 	}
-	attempt := func(d []byte, splits *[]int) bool {
-		attempts++
+	// attempt runs d, recording its op offsets in splits and its choices
+	// in log for whichever is non-nil, and reports whether it keeps the
+	// failure. Under Bubble it runs as a subtest, like the original.
+	runs := 0
+	attempt := func(d []byte, splits *[]int, log *choiceLog) bool {
+		runs++
 		if m.Bubble {
 			var r Result
-			t.Run(fmt.Sprintf("shrink%03d", attempts), func(t *testing.T) { m.runTape(t, d, false, splits, &r, w) })
+			t.Run(fmt.Sprintf("shrink%03d", runs), func(t *testing.T) { m.runTape(t, d, false, splits, &r, w, log) })
 			return keeps(r.Failure)
 		}
 		// runTape ticks the watchdog for the paths that go through it;
 		// this one has to do it itself, or a long shrink looks stalled.
 		defer w.tick()
-		return keeps(m.exec1(d, splits, nil).Failure)
+		return keeps(m.exec1(d, splits, log).Failure)
 	}
-	fails := func(d []byte) bool { return attempt(d, nil) }
+	splitsOf := func(d []byte) []int {
+		var splits []int
+		attempt(d, &splits, nil)
+		return splits
+	}
+	if m.choiceShrink || os.Getenv(shrinkChoiceEnv) == "choice" {
+		run := func(d []byte) (*choiceLog, bool) {
+			log := new(choiceLog)
+			return log, attempt(d, nil, log)
+		}
+		if s, ok := newChoiceShrinker(data, choiceBudget, run); ok {
+			s.shrink()
+			// The byte passes run last, as a fallback, under the same
+			// rule: an edit is kept only if it is smaller in choice order.
+			s.budget += 380
+			return shrinkBytes(s.data, &s.attempts, s.try, func(d []byte) []int {
+				s.attempts++
+				return splitsOf(d)
+			})
+		}
+	}
+	return shrinkBytes(data, &attempts, func(d []byte) bool { attempts++; return attempt(d, nil, nil) }, func(d []byte) []int {
+		attempts++
+		return splitsOf(d)
+	})
+}
 
+// shrinkBytes is the byte-level shrinker: truncation, then deletion of the
+// bytes of whole middle ops, then bisection of single bytes toward zero.
+// fails reports whether an input still fails the same way, and splits
+// returns the op offsets of an input, as an attempt; attempts counts both
+// and bounds each phase.
+func shrinkBytes(data []byte, attempts *int, fails func([]byte) bool, splitsOf func([]byte) []int) []byte {
 	// Truncation: halve, then trim single bytes.
-	for len(data) > 0 && attempts < 200 {
+	stop := *attempts + 200
+	for len(data) > 0 && *attempts < stop {
 		cut := data[:len(data)/2]
 		if !fails(cut) {
 			break
 		}
 		data = cut
 	}
-	for len(data) > 0 && attempts < 200 && fails(data[:len(data)-1]) {
+	for len(data) > 0 && *attempts < stop && fails(data[:len(data)-1]) {
 		data = data[:len(data)-1]
 	}
 
@@ -584,11 +631,10 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 	// The boundary replay itself runs as a shrink attempt. This phase
 	// gets its own budget rather than the tail of truncation's: it is
 	// the one that reaches failures truncation cannot.
-	for stop := attempts + 80; attempts < stop; {
-		var splits []int
-		attempt(data, &splits)
+	for stop := *attempts + 80; *attempts < stop; {
+		splits := splitsOf(data)
 		deleted := false
-		for i := len(splits) - 2; i >= 0 && attempts < stop; i-- {
+		for i := len(splits) - 2; i >= 0 && *attempts < stop; i-- {
 			cut := slices.Concat(data[:splits[i]], data[splits[i+1]:])
 			if len(cut) < len(data) && fails(cut) {
 				data = cut
@@ -605,8 +651,8 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 	// keeps failing, trying zero first and then repeated halving down
 	// to 1 (zero itself was just proven to pass, so halving stops
 	// above it).
-	stop := attempts + 100
-	for i := 0; i < len(data) && attempts < stop; i++ {
+	stop = *attempts + 100
+	for i := 0; i < len(data) && *attempts < stop; i++ {
 		try := func(v byte) bool {
 			edited := slices.Clone(data)
 			edited[i] = v
@@ -619,7 +665,7 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 		if data[i] == 0 || try(0) {
 			continue
 		}
-		for data[i] > 1 && attempts < stop && try(data[i]/2) {
+		for data[i] > 1 && *attempts < stop && try(data[i]/2) {
 		}
 	}
 	return data
