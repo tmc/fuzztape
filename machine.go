@@ -4,7 +4,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -206,14 +205,20 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 		f.Helper()
 		f.Fatal(err)
 	}
+	var targets fuzzTargets
 	f.Fuzz(func(t *testing.T, data []byte) {
-		m.runTape(t, data, true, nil, nil, nil, nil, nil)
+		var r Result
+		m.runTape(t, data, true, nil, &r, nil, nil, nil)
+		if line := targets.observe(r.targets); line != "" {
+			t.Logf("%s", line)
+		}
 	})
 }
 
 // Run checks the machine inside an ordinary test: first every seed
 // input saved under testdata/fuzz for Name, then iters pseudo-random
-// inputs; iters <= 0 means 100. The seed is printed and can be pinned
+// inputs; iters <= 0 means 100. Inputs that report a score with
+// [T.Target] guide the later ones toward higher scores. The seed is printed and can be pinned
 // with -fuzztape.seed. On failure Run shrinks the failing input, logs
 // the minimal op sequence, and (if Name is set) saves the input to
 // testdata/fuzz/ for permanent replay.
@@ -249,16 +254,18 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 		seed = time.Now().UnixNano()
 	}
 	t.Logf("fuzztape: seed %d (rerun with -fuzztape.seed=%d)", seed, seed)
-	rng := rand.New(rand.NewSource(seed))
+	s := newSearch(seed, iters)
 	h := newHealth(m.Ops)
-	for i := range iters {
-		data := make([]byte, 16+rng.Intn(496))
-		rng.Read(data)
-		ok := t.Run(fmt.Sprintf("case%04d", i), func(t *testing.T) { m.runTape(t, data, true, nil, nil, w, h, nil) })
+	data, _ := hunt(s, iters, func(i int, data []byte) (map[string]float64, bool) {
+		var r Result
+		ok := t.Run(fmt.Sprintf("case%04d", i), func(t *testing.T) { m.runTape(t, data, true, nil, &r, w, h, nil) })
 		h.endCase()
-		if ok {
-			continue
-		}
+		return r.targets, ok
+	})
+	if len(s.labels) > 0 {
+		t.Logf("fuzztape: target max %s", s)
+	}
+	if data != nil {
 		m.reportFailure(t, data, w)
 		return
 	}

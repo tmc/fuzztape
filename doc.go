@@ -84,7 +84,9 @@ Ops, Init, and Check receive a [T]: the tape they draw from and the
 failure reporting of the test running them, in one value. Report a
 violation with [T.Fatalf], abandon an op that turns out not to apply
 with [T.Rejectf], and assert what should hold once the sequence has
-settled from [T.Cleanup].
+settled from [T.Cleanup]. Report a metric the failure depends on, such
+as a queue depth or a retry count, with [T.Target], and [Machine.Run]
+guides its later inputs toward higher values of it.
 
 T embeds *Tape but not *testing.T, which is deliberate. Embedding the
 test would hand every op Run, Parallel, and Skip, each of which either

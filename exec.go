@@ -201,6 +201,10 @@ type Result struct {
 	Records []Record
 	Splits  []int
 	Failure *Failure
+
+	// targets is the highest score per label the input reported with
+	// [T.Target].
+	targets map[string]float64
 }
 
 // Exec runs data against a fresh system and returns its decoded history,

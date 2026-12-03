@@ -69,6 +69,12 @@ func healthMachine(name string) (Machine[*hstate], int) {
 	}
 
 	switch name {
+	case "steered-counted":
+		// Check reports a score, so after the first quarter of the run
+		// three cases in four are mutants of the best input, not fresh
+		// random ones. Each must still be one case of the census.
+		return Machine[*hstate]{Init: every(0, nil), Ops: []Op[*hstate]{plain},
+			Check: func(t *T, s *hstate) { t.Target(float64(s.n), "n") }}, 40
 	case "ops-fire-limit":
 		// 7 of 8 rejected (87.5%) against a limit of 80%.
 		return Machine[*hstate]{Init: every(0, nil), Ops: []Op[*hstate]{rejectEvery(8)},
@@ -167,6 +173,7 @@ func TestHealth(t *testing.T) {
 		{"unapplied-when", true, []string{"ops never applied in 20 cases: gated (When never held)", "gated "}},
 		{"unapplied-rejected", true, []string{"ops never applied in 20 cases: full (selected", "times, rejected every time)"}},
 		{"unapplied-unselected", true, []string{"ops never applied in 20 cases: rare (enabled", "times, never selected)"}},
+		{"steered-counted", false, []string{"fuzztape: target max \"n\"=", "fuzztape: health: 40 cases: 40 valid"}},
 		{"ops-fire-limit", true, []string{"too many rejected ops:", "limit 80%) called Rejectf"}},
 		{"ops-quiet", false, []string{"fuzztape: health: 20 cases:"}},
 		{"ops-fire-default", true, []string{"too many rejected ops:", "limit 90%) called Rejectf"}},
