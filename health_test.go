@@ -135,6 +135,8 @@ func healthMachine(name string) (Machine[*hstate], int) {
 	case "unapplied-floor-quiet":
 		return Machine[*hstate]{Init: every(0, nil), Ops: []Op[*hstate]{plain,
 			{Name: "gated", When: func(*hstate) bool { return false }, Apply: func(*T, *hstate) {}}}}, 10
+	case "plain":
+		return Machine[*hstate]{Init: every(0, nil), Ops: []Op[*hstate]{plain}}, 20
 	case "unapplied-allowed":
 		return Machine[*hstate]{Init: every(0, nil), Ops: []Op[*hstate]{plain,
 			{Name: "gated", When: func(*hstate) bool { return false }, Apply: func(*T, *hstate) {}}},
@@ -196,6 +198,34 @@ func TestHealth(t *testing.T) {
 			// there is nothing to shrink or save.
 			if strings.Contains(out, "shrunk failing input") {
 				t.Errorf("health failure shrank an input; output:\n%s", out)
+			}
+			wantAll(t, out, tt.wants...)
+		})
+	}
+}
+
+// TestHealthFiltered runs a healthy machine with -test.run selecting
+// some of its cases or none of them. The cases left out never ran, and
+// counting them as cases that applied no op would fail the run.
+func TestHealthFiltered(t *testing.T) {
+	tests := []struct {
+		run   string
+		wants []string
+	}{
+		{"^TestHealth$/^case0001$", []string{
+			"fuzztape: health: 1 cases: 1 valid, 0 rejected",
+			"19 cases not run (excluded by -test.run) and not counted",
+			"checks skipped: 1 cases, fewer than MinCases 20"}},
+		{"^TestHealth$/^seed/", []string{
+			"fuzztape: health: 0 cases: 0 valid, 0 rejected",
+			"20 cases not run (excluded by -test.run) and not counted"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.run, func(t *testing.T) {
+			t.Parallel()
+			out, err := runChildEnv(t, tt.run, "FUZZTAPE_HEALTH=plain")
+			if err != nil {
+				t.Fatalf("child failed: %v; output:\n%s", err, out)
 			}
 			wantAll(t, out, tt.wants...)
 		})

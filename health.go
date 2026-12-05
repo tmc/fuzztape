@@ -28,7 +28,9 @@ import (
 // is how a sequence normally ends.
 //
 // Seed inputs replayed from testdata/fuzz are not counted; they are
-// chosen, not random. [Machine.Fuzz] makes no health checks: its inputs
+// chosen, not random. Nor are cases a -test.run pattern kept from
+// running, so -test.run 'TestX/seed/' replays the seeds without the
+// skipped cases failing the checks. [Machine.Fuzz] makes no health checks: its inputs
 // run in worker processes with no point at which a whole run is seen.
 type Health struct {
 	// MaxRejected is the largest fraction of cases that may be rejected.
@@ -82,6 +84,7 @@ type health struct {
 	caseStuck   bool // no op enabled at the first step
 
 	cases, overrun, rejectedCases, stuck int
+	filtered                             int // cases -test.run kept from running; not in cases
 }
 
 func newHealth[S any](ops []Op[S]) *health {
@@ -204,6 +207,9 @@ func (h *health) table() string {
 func (h *health) report(t *testing.T, cfg Health) {
 	t.Helper()
 	t.Logf("fuzztape: health: %s", h.summary())
+	if h.filtered > 0 {
+		t.Logf("fuzztape: health: %d cases not run (excluded by -test.run) and not counted", h.filtered)
+	}
 	failures, notes := h.check(cfg)
 	for _, n := range notes {
 		t.Logf("fuzztape: health: %s", n)

@@ -258,8 +258,19 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	h := newHealth(m.Ops)
 	data, _ := hunt(s, iters, func(i int, data []byte) (map[string]float64, bool) {
 		var r Result
-		ok := t.Run(fmt.Sprintf("case%04d", i), func(t *testing.T) { m.runTape(t, data, true, nil, &r, w, h, nil) })
-		h.endCase()
+		ran := false
+		ok := t.Run(fmt.Sprintf("case%04d", i), func(t *testing.T) {
+			ran = true
+			m.runTape(t, data, true, nil, &r, w, h, nil)
+		})
+		// A case -test.run filtered out never ran: it is not a case
+		// that applied no op, and counting it as one fails the health
+		// of a run that replays only its seeds.
+		if ran {
+			h.endCase()
+		} else {
+			h.filtered++
+		}
 		return r.targets, ok
 	})
 	if len(s.labels) > 0 {
