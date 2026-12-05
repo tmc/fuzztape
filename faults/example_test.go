@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"os"
 
 	"github.com/tmc/fuzztape"
 	"github.com/tmc/fuzztape/faults"
@@ -60,4 +62,48 @@ func ExampleFailReadAfterOp() {
 	m.Exec([]byte{0, 2, 0, 1})
 	// Output:
 	// read "HTTP/1.1 101\r\n\r\n", err=connection reset
+}
+
+// A Conn wraps a net.Conn. Here a read times out as a real deadline
+// would, and then a reply is cut after its first three bytes.
+func ExampleConn() {
+	client, server := net.Pipe()
+	defer server.Close()
+	c := faults.NewConn(client)
+	defer c.Close()
+
+	c.TimeoutRead()
+	_, err := c.Read(make([]byte, 8))
+	fmt.Println(err, errors.Is(err, os.ErrDeadlineExceeded))
+
+	go server.Write([]byte("WELCOME\n"))
+	c.FailReadAfter(3, io.ErrUnexpectedEOF)
+	b, err := io.ReadAll(c)
+	fmt.Printf("%q %v\n", b, err)
+	// Output:
+	// i/o timeout true
+	// "WEL" unexpected EOF
+}
+
+// ConnOp draws a network fault from the tape: here the first op arms a
+// read timeout, and the read that follows returns it.
+func ExampleConnOp() {
+	m := fuzztape.Machine[*faults.Conn]{
+		Init: func(t *fuzztape.T) *faults.Conn {
+			client, server := net.Pipe()
+			t.Cleanup(func() { client.Close(); server.Close() })
+			return faults.NewConn(client)
+		},
+		Ops: []fuzztape.Op[*faults.Conn]{
+			faults.ConnOp("fault", func(c *faults.Conn) *faults.Conn { return c }, io.ErrUnexpectedEOF),
+			{Name: "read", Apply: func(_ *fuzztape.T, c *faults.Conn) {
+				_, err := c.Read(make([]byte, 1))
+				fmt.Println("read:", err)
+			}},
+		},
+		MaxOps: 2,
+	}
+	m.Exec([]byte{0, 0, 1})
+	// Output:
+	// read: i/o timeout
 }

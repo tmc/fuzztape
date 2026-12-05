@@ -7,6 +7,10 @@
 // off the same tape as regular ops, a shrunk failing input answers
 // which single fault, at which point in which sequence, breaks the
 // invariant.
+//
+// A [Conn] does the same for a [net.Conn], adding the faults a network
+// connection has and a byte stream does not: deadline timeouts and
+// half-closes.
 package faults
 
 import (
