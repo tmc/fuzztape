@@ -141,7 +141,8 @@ func (t *T) Fatalf(format string, args ...any) {
 }
 
 // Logf writes to the test log, which go test prints only for a failing
-// input.
+// input. [Machine.Run] also lists the lines the shrunk failing input
+// logs under "notes:" in its draws report.
 func (t *T) Logf(format string, args ...any) {
 	if tb := t.report.testingTB(); tb != nil {
 		tb.Helper()

@@ -254,6 +254,9 @@ func inBubble() (ok bool) {
 func (m Machine[S]) exec1(data []byte, splits *[]int, log *choiceLog) Result {
 	var result Result
 	r := new(execReporter)
+	if log != nil {
+		r.notes = log.notes
+	}
 	e := &execution[S]{reporter: r, result: &result, phase: PhaseInit, op: -1}
 	defer r.removeDirs()
 	tape := New(data)
@@ -641,8 +644,9 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 // is no test log to write to. Its one job is the temporary directories
 // [T.TempDir] hands out, which no testing.TB is present to remove.
 type execReporter struct {
-	mu   sync.Mutex
-	dirs []string
+	mu    sync.Mutex
+	dirs  []string
+	notes *[]string // if non-nil, where Logf appends
 }
 
 func (r *execReporter) Cleanup(func()) {}
@@ -651,7 +655,14 @@ func (r *execReporter) Errorf(string, ...any) {}
 
 func (r *execReporter) Fatalf(string, ...any) { panic(fatal{}) }
 
-func (r *execReporter) Logf(string, ...any) {}
+func (r *execReporter) Logf(format string, args ...any) {
+	if r.notes == nil {
+		return
+	}
+	r.mu.Lock()
+	*r.notes = append(*r.notes, fmt.Sprintf(format, args...))
+	r.mu.Unlock()
+}
 
 func (r *execReporter) Name() string { return "" }
 

@@ -460,10 +460,10 @@ func artifactsEnabled() bool {
 }
 
 // draws executes data once more with a choice log attached and renders
-// what each op drew. The execution reports nothing to t: the failure it
+// what each op drew and what the sequence logged. The execution reports nothing to t: the failure it
 // reproduces has already been reported, by the case that found it.
 func (m Machine[S]) draws(t *testing.T, data []byte) string {
-	log := &choiceLog{sites: []string{}}
+	log := &choiceLog{sites: []site{}, notes: new([]string)}
 	return drawReport(data, log, m.execT(t, data, nil, nil, log))
 }
 

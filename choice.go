@@ -3,6 +3,7 @@ package fuzztape
 import (
 	"encoding/binary"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -70,11 +71,16 @@ type choiceLog struct {
 	spans   []span
 	open    []int // indices into spans of the spans not yet ended
 
-	// sites, when non-nil, holds for each choice the file:line of the
-	// call that made it outside this package's own code, or "". It is
-	// for a failure report, which is rendered once, and costs a stack
-	// walk per choice, so the shrinker's logs leave it off.
-	sites []string
+	// sites, when non-nil, holds for each choice the source position of
+	// the call that made it outside this package's own code, or the zero
+	// site. It is for a failure report, which is rendered once, and costs
+	// a stack walk per choice, so the shrinker's logs leave it off.
+	sites []site
+
+	// notes, when non-nil, collects the lines the sequence logged with
+	// T.Logf, which an execution outside a test otherwise discards. Like
+	// sites, it is for the failure report.
+	notes *[]string
 }
 
 // begin starts recording a choice. It returns the choice's offset and
@@ -173,11 +179,18 @@ func (l *choiceLog) closeTo(d int) {
 	}
 }
 
-// drawSite returns the file:line of the call that made the choice being
+// A site is a source position, or the zero site for none.
+type site struct {
+	file string
+	line int
+}
+
+// drawSite returns the position of the call that made the choice being
 // recorded: the first frame outside this package's non-test code. A draw
 // made inside the package on an op's behalf — by a [Gen] passed to
-// [NewOp], say — has no such frame before the op loop, and yields "".
-func drawSite() string {
+// [NewOp], say — has no such frame before the op loop, and yields the
+// zero site.
+func drawSite() site {
 	var pcs [32]uintptr
 	n := runtime.Callers(3, pcs[:])
 	frames := runtime.CallersFrames(pcs[:n])
@@ -185,12 +198,12 @@ func drawSite() string {
 		f, more := frames.Next()
 		if !strings.HasPrefix(f.Function, pkgPrefix) || strings.HasSuffix(f.File, "_test.go") {
 			if strings.HasPrefix(f.Function, "runtime.") || strings.HasPrefix(f.Function, "testing.") {
-				return ""
+				return site{}
 			}
-			return fmt.Sprintf("%s:%d", filepath.Base(f.File), f.Line)
+			return site{f.File, f.Line}
 		}
 		if runsOps(f.Function) || !more {
-			return ""
+			return site{}
 		}
 	}
 }
@@ -274,6 +287,7 @@ func encodeIntN(b []byte, n, v uint64) ([]byte, bool) {
 func drawReport(data []byte, log *choiceLog, res Result) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "fuzztape: draws (%d ops, %d choices, %d bytes):", len(res.Records), len(log.choices), len(data))
+	source := sourceLines{}
 	var ends []int // ends of the enclosing spans being printed
 	next, op := 0, 0
 	for i, c := range log.choices {
@@ -314,8 +328,18 @@ func drawReport(data []byte, log *choiceLog, res Result) string {
 		if c.over {
 			b.WriteString(" (past end)")
 		}
-		if log.sites != nil && log.sites[i] != "" {
-			fmt.Fprintf(&b, "  %s", log.sites[i])
+		if log.sites != nil && log.sites[i].file != "" {
+			s := log.sites[i]
+			fmt.Fprintf(&b, "  %s:%d", filepath.Base(s.file), s.line)
+			if src := source.line(s); src != "" {
+				fmt.Fprintf(&b, "  | %s", src)
+			}
+		}
+	}
+	if log.notes != nil && len(*log.notes) > 0 {
+		b.WriteString("\n\tnotes:")
+		for _, line := range *log.notes {
+			fmt.Fprintf(&b, "\n\t  %s", line)
 		}
 	}
 	if f := res.Failure; f != nil {
@@ -351,4 +375,23 @@ func (l *choiceLog) consumed() int {
 		end = max(end, c.off+c.n)
 	}
 	return end
+}
+
+// sourceLines reads source files for a draws report, each at most once.
+type sourceLines map[string][]string
+
+// line returns the trimmed text of the source line at s, or "" if the
+// file cannot be read, as when the binary was built with -trimpath.
+func (src sourceLines) line(s site) string {
+	lines, ok := src[s.file]
+	if !ok {
+		if b, err := os.ReadFile(s.file); err == nil {
+			lines = strings.Split(string(b), "\n")
+		}
+		src[s.file] = lines
+	}
+	if s.line < 1 || s.line > len(lines) {
+		return ""
+	}
+	return strings.TrimSpace(lines[s.line-1])
 }

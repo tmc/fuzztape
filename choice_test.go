@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -435,21 +436,48 @@ func TestDrawReport(t *testing.T) {
 		2, // check's IntN(50): 49, so failed
 	}
 	m := spanMachine()
-	log := &choiceLog{sites: []string{}}
+	log := &choiceLog{sites: []site{}}
 	res := m.exec1(data, nil, log)
 	got := regexp.MustCompile(`choice_test\.go:\d+`).ReplaceAllString(drawReport(data, log, res), "choice_test.go:N")
 	want := `fuzztape: draws (2 ops, 5 choices, 21 bytes):
 	Init
 	  SliceOf
-	    @0    intN(3) = 0  choice_test.go:N
+	    @0    intN(3) = 0  choice_test.go:N  | s := SliceOf(IntRange(0, 9), 2)(t.Tape)
 	op 0 pop (rejected: empty)
 	  @1    intN(5) = 2
-	  @10   bool = true  choice_test.go:N
+	  @10   bool = true  choice_test.go:N  | if t.Bool() && len(*s) == 0 {
 	op 1 check (failed)
 	  @11   intN(5) = 3
-	  @20   intN(50) = 49  choice_test.go:N
+	  @20   intN(50) = 49  choice_test.go:N  | if t.IntN(50) == 49 {
 	failure: apply: drew 49 with 0 elements`
+	if _, file, _, _ := runtime.Caller(0); !filepath.IsAbs(file) {
+		// Under -trimpath the report cannot read its source lines.
+		want = regexp.MustCompile(`  \| .*`).ReplaceAllString(want, "")
+	}
 	if got != want {
 		t.Errorf("drawReport:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestDrawsIncludesShrunkNotes checks that the draws report lists what
+// the reported input logged with T.Logf.
+func TestDrawsIncludesShrunkNotes(t *testing.T) {
+	m := Machine[struct{}]{
+		Init: func(*T) struct{} { return struct{}{} },
+		Ops: []Op[struct{}]{
+			{Name: "check", Apply: func(ft *T, _ struct{}) {
+				v := ft.IntN(100)
+				ft.Logf("drew value=%d", v)
+				if v >= 10 {
+					ft.Fatalf("too big: %d", v)
+				}
+			}},
+		},
+		MaxOps: 1,
+	}
+	// Byte 0 selects op 0, byte 2 selects boundary 99 for IntN(100).
+	report := m.draws(t, []byte{0, 2})
+	if !strings.Contains(report, "\n\tnotes:\n\t  drew value=99") {
+		t.Errorf("draws report missing the Logf note:\n%s", report)
 	}
 }
