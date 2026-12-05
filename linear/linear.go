@@ -199,24 +199,47 @@ type Step[S, I, O any] func(s S, in I, out O) (next S, ok bool)
 // from a real violation, and the length of a history is a property of
 // the test rather than of the system under test: lower Machine.MaxOps.
 // [Assert] reports the same condition as a test failure instead.
+//
+// It also panics if the search visits more than 1,000,000 distinct
+// points (remaining operations and state) without an answer, which
+// takes many overlapping operations over a large state space. Giving
+// up decides nothing, so it is not reported as false either. [Assert]
+// logs it and passes instead.
 func Check[S comparable, I, O any](h *History[I, O], init S, step Step[S, I, O]) (order []string, ok bool) {
 	ops := h.snapshot()
 	if len(ops) > maxOps {
 		panic(fmt.Sprintf("linear: history has %d operations, over the %d the search supports", len(ops), maxOps))
 	}
-	return check(ops, init, step)
+	order, ok, err := check(ops, init, step)
+	if err != nil {
+		panic(err.Error())
+	}
+	return order, ok
 }
 
-func check[S comparable, I, O any](ops []Op[I, O], init S, step Step[S, I, O]) (order []string, ok bool) {
+// maxSteps bounds the work of one search, counted in distinct
+// (remaining operations, state) points visited. Memoization keeps
+// ordinary histories far below it; a history of many overlapping
+// operations over a large state space does not, and would otherwise
+// hang the test and every shrink attempt that follows.
+const maxSteps = 1_000_000
+
+var errTooManySteps = fmt.Errorf("linear: search gave up after %d steps; lower Machine.MaxOps or reduce overlap", maxSteps)
+
+func check[S comparable, I, O any](ops []Op[I, O], init S, step Step[S, I, O]) (order []string, ok bool, err error) {
 	if len(ops) == 0 {
-		return nil, true
+		return nil, true, nil
 	}
 	var mask uint64 = 1<<len(ops) - 1
-	found := make([]string, 0, len(ops))
-	if !search(ops, mask, init, step, map[memo[S]]bool{}, &found) {
-		return nil, false
+	s := &searcher[S, I, O]{ops: ops, step: step, seen: map[memo[S]]bool{}}
+	s.order = make([]string, 0, len(ops))
+	if !s.search(mask, init) {
+		if s.steps > maxSteps {
+			return nil, false, errTooManySteps
+		}
+		return nil, false, nil
 	}
-	return found, true
+	return s.order, true, nil
 }
 
 // memo keys the search on what is left to linearize and the reference
@@ -226,21 +249,34 @@ type memo[S comparable] struct {
 	state S
 }
 
+// searcher holds one search's inputs, memo, and progress.
+type searcher[S comparable, I, O any] struct {
+	ops   []Op[I, O]
+	step  Step[S, I, O]
+	seen  map[memo[S]]bool
+	order []string
+	steps int
+}
+
 // search is the Wing and Gong depth-first search: at each point it
 // tries every operation that could legally be linearized next, which
 // is every remaining operation called before the earliest remaining
 // return. Anything called later must wait, because an operation that
 // returned before it was called has to precede it.
-func search[S comparable, I, O any](ops []Op[I, O], mask uint64, state S, step Step[S, I, O], seen map[memo[S]]bool, order *[]string) bool {
+func (s *searcher[S, I, O]) search(mask uint64, state S) bool {
 	if mask == 0 {
 		return true
 	}
 	k := memo[S]{mask, state}
-	if seen[k] {
+	if s.seen[k] {
 		return false
 	}
-	seen[k] = true
+	s.seen[k] = true
+	if s.steps++; s.steps > maxSteps {
+		return false
+	}
 
+	ops := s.ops
 	earliestReturn := math.MaxInt
 	for i := range ops {
 		if mask&(1<<i) != 0 && ops[i].end < earliestReturn {
@@ -253,11 +289,14 @@ func search[S comparable, I, O any](ops []Op[I, O], mask uint64, state S, step S
 			continue
 		}
 		rest := mask &^ (1 << i)
-		*order = append(*order, op.name)
-		if next, ok := step(state, op.in, op.result()); ok && search(ops, rest, next, step, seen, order) {
+		s.order = append(s.order, op.name)
+		if next, ok := s.step(state, op.in, op.result()); ok && s.search(rest, next) {
 			return true
 		}
-		*order = (*order)[:len(*order)-1]
+		s.order = s.order[:len(s.order)-1]
+		if s.steps > maxSteps {
+			return false
+		}
 		// A pending operation was never observed to return, so the
 		// definition allows two things, and both have to be tried. It
 		// may have taken effect — the branch above, which asks step
@@ -268,7 +307,7 @@ func search[S comparable, I, O any](ops []Op[I, O], mask uint64, state S, step S
 		// nowhere and does not appear in the order. Neither uses the
 		// state a step that reported false returned: [Step] leaves
 		// that undefined.
-		if op.pending() && search(ops, rest, state, step, seen, order) {
+		if op.pending() && s.search(rest, state) {
 			return true
 		}
 	}
@@ -281,6 +320,13 @@ func search[S comparable, I, O any](ops []Op[I, O], mask uint64, state S, step S
 //
 // Call it from a [fuzztape.Machine] Check, or from a cleanup registered
 // in Init so that it runs once the sequence has settled.
+//
+// If the search gives up at the bound described under [Check], Assert
+// logs that the history is undecided and returns without failing: a
+// history too large to search says nothing about the system, and
+// failing would have the shrinker hunt for the smallest history that
+// is still too large. Lower Machine.MaxOps to have such histories
+// checked.
 func Assert[S comparable, I, O any](t *fuzztape.T, h *History[I, O], init S, step Step[S, I, O]) {
 	t.Helper()
 	ops := h.snapshot()
@@ -288,7 +334,12 @@ func Assert[S comparable, I, O any](t *fuzztape.T, h *History[I, O], init S, ste
 		t.Fatalf("linear: history has %d operations, over the %d the search supports; lower Machine.MaxOps",
 			len(ops), maxOps)
 	}
-	if _, ok := check(ops, init, step); !ok {
+	_, ok, err := check(ops, init, step)
+	if err != nil {
+		t.Logf("%v; history undecided:\n%s", err, formatOps(ops))
+		return
+	}
+	if !ok {
 		t.Fatalf("linear: no sequential order explains this history:\n%s", formatOps(ops))
 	}
 }

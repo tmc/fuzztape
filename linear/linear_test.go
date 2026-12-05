@@ -408,3 +408,58 @@ func TestExpectPanicsOnZeroOp(t *testing.T) {
 	var op linear.Op[int, bool]
 	op.Expect(true)
 }
+
+// hardHistory is 26 overlapping operations over a state space of
+// 2^25 bitsets, the last of which no state accepts: the search cannot
+// finish within its step bound.
+func hardHistory() (*linear.History[int, int], linear.Step[uint32, int, int]) {
+	h := new(linear.History[int, int])
+	var ops []*linear.Op[int, int]
+	for i := range 26 {
+		ops = append(ops, h.Start("or", i))
+	}
+	for _, op := range ops[:25] {
+		op.Done(0)
+	}
+	ops[25].Done(-1)
+	or := func(s uint32, in int, out int) (uint32, bool) {
+		if in == 25 {
+			return s, false
+		}
+		return s | 1<<in, true
+	}
+	return h, or
+}
+
+// TestCheckSearchBound checks that Check stops at its step bound and
+// says so rather than run for the lifetime of the test.
+func TestCheckSearchBound(t *testing.T) {
+	h, or := hardHistory()
+	defer func() {
+		r := recover()
+		if s, ok := r.(string); !ok || !strings.Contains(s, "gave up") {
+			t.Errorf("panic = %v, want one reporting the step bound", r)
+		}
+	}()
+	linear.Check(h, 0, or)
+}
+
+// TestAssertSearchBound checks that Assert reports a history the search
+// gave up on as undecided and does not fail the test.
+func TestAssertSearchBound(t *testing.T) {
+	out, err := child(t, "^TestAssertSearchBoundChild$")
+	if err != nil {
+		t.Fatalf("Assert failed a history it could not decide: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "gave up") || !strings.Contains(out, "undecided") {
+		t.Errorf("output does not report the undecided history:\n%s", out)
+	}
+}
+
+func TestAssertSearchBoundChild(t *testing.T) {
+	if os.Getenv("FUZZTAPE_CANARY") != "1" {
+		t.Skip("run by TestAssertSearchBound")
+	}
+	h, or := hardHistory()
+	linear.Assert(fuzztape.NewT(t, nil), h, 0, or)
+}
