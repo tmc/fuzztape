@@ -560,6 +560,9 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 // failed in a way that recorded none — shrinking falls back to
 // accepting any failure, which is the previous behavior.
 //
+// Shrinking stops at a deadline (see shrinkDeadline) and reports the
+// smallest failing input found by then.
+//
 // With FUZZTAPE_SHRINK=choice, or choiceShrink set, a machine is shrunk
 // by choiceShrinker first, which edits decoded choices
 // rather than bytes, and then by the byte passes under its ordering.
@@ -597,7 +600,19 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 	// in log for whichever is non-nil, and reports whether it keeps the
 	// failure. Under Bubble it runs as a subtest, like the original.
 	runs := 0
+	start := time.Now()
+	deadline := shrinkDeadline(t, start)
+	stopped := false
+	defer func() {
+		if stopped {
+			t.Logf("fuzztape: shrinking stopped at its deadline after %v and %d runs; the input may not be minimal", time.Since(start).Round(time.Millisecond), runs)
+		}
+	}()
 	attempt := func(d []byte, splits *[]int, log *choiceLog) bool {
+		if !time.Now().Before(deadline) {
+			stopped = true
+			return false
+		}
 		runs++
 		if m.Bubble {
 			var r Result
@@ -649,6 +664,25 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 		attempts++
 		return splitsOf(d)
 	}))
+}
+
+// shrinkFor bounds the wall-clock time of one shrink. Attempt budgets
+// bound the count, but a machine over real sockets or real time spends
+// seconds per attempt, and a shrink that outlives go test's -timeout is
+// killed before it reports the failure it was shrinking.
+const shrinkFor = 5 * time.Minute
+
+// shrinkDeadline returns when a shrink starting at now must stop: after
+// shrinkFor, or at the halfway point to t's deadline if that is sooner,
+// leaving the other half to report and save the result.
+func shrinkDeadline(t *testing.T, now time.Time) time.Time {
+	d := now.Add(shrinkFor)
+	if td, ok := t.Deadline(); ok {
+		if half := now.Add(td.Sub(now) / 2); half.Before(d) {
+			d = half
+		}
+	}
+	return d
 }
 
 // shrinkBytes is the byte-level shrinker: truncation, then deletion of the
