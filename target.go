@@ -60,15 +60,20 @@ const maxMutant = 4096
 
 // A search generates the inputs [Machine.Run] tries.
 //
-// Until some input reports a [T.Target] score, every input is drawn from
-// cases exactly as Run always has, so a seed means the same inputs it did
-// before targeting existed. After the first quarter of the budget, three
-// inputs in four are mutants of the best input for one label, the labels
-// taken in turn; the fourth is still a fresh random input, which keeps
-// exploring and can displace a best input on its own.
+// Most inputs are drawn from cases, in the order Run has always drawn
+// them. After a random input passes, the next spliceRounds inputs are
+// span mutants of it (see spliceSpans), which copy one op or drawn value
+// of the input over another of the same name or kind: what a failure
+// needing two ops to agree on a value requires, and random bytes almost
+// never supply.
 //
-// Mutation draws from mut, a stream separate from cases, so guidance never
-// shifts the random inputs either.
+// Once some input reports a [T.Target] score, and after the first quarter
+// of the budget, three inputs in four are mutants of the best input for
+// one label, the labels taken in turn; the fourth is generated as above,
+// which keeps exploring and can displace a best input on its own.
+//
+// Mutation draws from mut, a stream separate from cases, so neither
+// splicing nor guidance shifts the random inputs.
 type search struct {
 	cases  *rand.Rand
 	mut    *rand.Rand
@@ -77,10 +82,17 @@ type search struct {
 	turn   int
 	labels []string // sorted, so the turn order is deterministic
 	best   map[string]scored
+
+	// splice is the passed random input span mutants are made from,
+	// and splices the number still to make from it.
+	splice  scored
+	splices int
+	random  bool // whether the last input returned was a random one
 }
 
 type scored struct {
 	data  []byte
+	log   *choiceLog
 	score float64
 }
 
@@ -97,20 +109,34 @@ func newSearch(seed int64, iters int) *search {
 func (s *search) next() []byte {
 	i := s.n
 	s.n++
-	if len(s.labels) == 0 || i < s.iters/4 || s.mut.Intn(4) == 0 {
-		data := make([]byte, 16+s.cases.Intn(496))
-		s.cases.Read(data)
-		return data
+	s.random = false
+	if len(s.labels) > 0 && i >= s.iters/4 && s.mut.Intn(4) != 0 {
+		label := s.labels[s.turn%len(s.labels)]
+		s.turn++
+		return mutate(s.mut, s.best[label].data)
 	}
-	label := s.labels[s.turn%len(s.labels)]
-	s.turn++
-	return mutate(s.mut, s.best[label].data)
+	for s.splices > 0 {
+		s.splices--
+		if d, ok := spliceSpans(s.mut, s.splice.data, s.splice.log); ok {
+			return d
+		}
+	}
+	s.random = true
+	data := make([]byte, 16+s.cases.Intn(496))
+	s.cases.Read(data)
+	return data
 }
 
-// observe records the scores data reported. A score at least as high as
-// the best for its label replaces it: accepting ties lets the climb drift
-// across plateaus, where no single byte edit raises the score.
-func (s *search) observe(data []byte, scores map[string]float64) {
+// observe records that data, the input next last returned, passed, with
+// log the choices it decoded to and scores the scores it reported. A
+// score at least as high as the best for its label replaces it: accepting
+// ties lets the climb drift across plateaus, where no single byte edit
+// raises the score.
+func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64) {
+	if s.random && log != nil {
+		s.splice = scored{data: data, log: log}
+		s.splices = spliceRounds
+	}
 	for label, v := range scores {
 		b, ok := s.best[label]
 		if !ok {
@@ -118,7 +144,7 @@ func (s *search) observe(data []byte, scores map[string]float64) {
 			s.labels = slices.Insert(s.labels, i, label)
 		}
 		if !ok || v >= b.score {
-			s.best[label] = scored{data: data, score: v}
+			s.best[label] = scored{data: data, log: log, score: v}
 		}
 	}
 }
@@ -136,14 +162,14 @@ func (s *search) String() string {
 }
 
 // hunt tries up to iters inputs from s with run, which reports the scores an
-// input produced, whether it passed, and whether to try another. Only a
-// passing input's scores guide the search.
-func hunt(s *search, iters int, run func(i int, data []byte) (scores map[string]float64, ok, more bool)) {
+// input produced, the choices it decoded to, whether it passed, and
+// whether to try another. Only a passing input guides the search.
+func hunt(s *search, iters int, run func(i int, data []byte) (scores map[string]float64, log *choiceLog, ok, more bool)) {
 	for i := range iters {
 		data := s.next()
-		scores, ok, more := run(i, data)
+		scores, log, ok, more := run(i, data)
 		if ok {
-			s.observe(data, scores)
+			s.observe(data, log, scores)
 		}
 		if !more {
 			return

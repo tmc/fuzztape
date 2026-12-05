@@ -96,16 +96,18 @@ func (fs *failures) more() bool {
 // The case runs outside the test, so that a failure of a kind already
 // found does not report again; a failure of a new kind is replayed under
 // the test, which reports it with its op sequence. It returns the case's
-// result and whether its failure is of a new kind. A failure that does
-// not recur on that replay is logged and left for Run's shrink, whose
-// replays decide whether it is shrunk or saved as found.
+// result, the choices it decoded to, and whether its failure is of a new
+// kind. A failure that does not recur on that replay is logged and left
+// for Run's shrink, whose replays decide whether it is shrunk or saved as
+// found.
 //
 // Under Bubble the case needs a test to run in, and a failure under a test
 // cannot be taken back, so Run does not call again for a Bubble machine:
 // it stops at the first failure.
-func (m Machine[S]) again(t *testing.T, name string, data []byte, w *watchdog, fs *failures) (r Result, novel bool) {
+func (m Machine[S]) again(t *testing.T, name string, data []byte, w *watchdog, fs *failures) (r Result, log *choiceLog, novel bool) {
+	log = new(choiceLog)
 	t.Run(name, func(t *testing.T) {
-		r = m.exec1(data, nil, nil)
+		r = m.exec1(data, nil, log)
 		w.tick()
 		if r.Failure == nil {
 			return
@@ -120,5 +122,5 @@ func (m Machine[S]) again(t *testing.T, name string, data []byte, w *watchdog, f
 			t.Logf("fuzztape: failed outside the test (%v) but passed when replayed under it", r.Failure)
 		}
 	})
-	return r, novel
+	return r, log, novel
 }

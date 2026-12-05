@@ -202,8 +202,11 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 
 // Run checks the machine inside an ordinary test: first every seed
 // input saved under testdata/fuzz for Name, then iters pseudo-random
-// inputs; iters <= 0 means 100. Inputs that report a score with
-// [T.Target] guide the later ones toward higher scores. On failure Run
+// inputs; iters <= 0 means 100. Some of those inputs are mutants of a
+// random input that passed, with one op or drawn value copied over
+// another of the same name or kind, which reaches failures that need two
+// ops to agree on a value. Inputs that report a score with [T.Target]
+// guide the later ones toward higher scores. On failure Run
 // shrinks the failing input, logs the minimal op sequence, and (if Name
 // is set) saves the input to testdata/fuzz/ for permanent replay.
 //
@@ -264,21 +267,22 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	s := newSearch(seed, iters)
 	h := newHealth(m.Ops)
 	var fs failures
-	hunt(s, iters, func(i int, d []byte) (map[string]float64, bool, bool) {
+	hunt(s, iters, func(i int, d []byte) (map[string]float64, *choiceLog, bool, bool) {
 		name := fmt.Sprintf("case%04d", i)
 		var r Result
 		if len(fs.found) > 0 {
-			r, novel := m.again(t, name, d, w, &fs)
+			r, log, novel := m.again(t, name, d, w, &fs)
 			if novel {
 				t.Logf("fuzztape: %s fails differently from the %d failure(s) before it", name, len(fs.found)-1)
 				m.reportFailure(t, d, r.Failure, w)
 			}
-			return r.targets, r.Failure == nil, fs.more()
+			return r.targets, log, r.Failure == nil, fs.more()
 		}
 		ran := false
+		log := new(choiceLog)
 		ok := t.Run(name, func(t *testing.T) {
 			ran = true
-			m.runTape(t, d, true, nil, &r, w, h, nil)
+			m.runTape(t, d, true, nil, &r, w, h, log)
 		})
 		// A case -test.run filtered out never ran: it is not a case
 		// that applied no op, and counting it as one fails the health
@@ -289,11 +293,11 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			h.filtered++
 		}
 		if ok {
-			return r.targets, true, !h.stop(m.Health, iters)
+			return r.targets, log, true, !h.stop(m.Health, iters)
 		}
 		fs.add(t, r.Failure)
 		m.reportFailure(t, d, r.Failure, w)
-		return nil, false, failuresFlag.all && !m.Bubble && !failFast() && fs.more()
+		return nil, log, false, failuresFlag.all && !m.Bubble && !failFast() && fs.more()
 	})
 	if len(s.labels) > 0 {
 		t.Logf("fuzztape: target max %s", s)
