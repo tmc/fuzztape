@@ -348,3 +348,21 @@ func child(t *testing.T, run string) (string, error) {
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
+
+// TestCheckOrderOmitsPendingNoEffect covers the order reported when a
+// pending operation is linearized as having had no effect: it did not
+// happen anywhere, so it must not appear in the order.
+func TestCheckOrderOmitsPendingNoEffect(t *testing.T) {
+	var h linear.History[call, int]
+	h.Start("write", call{Write: true, Value: 5}) // never completes
+	r := h.Start("read", call{})
+	r.Done(0)
+
+	order, ok := linear.Check(&h, 0, step)
+	if !ok {
+		t.Fatalf("rejected a linearizable history:\n%s", &h)
+	}
+	if got := strings.Join(order, " "); got != "read" {
+		t.Errorf("order = %q, want %q", got, "read")
+	}
+}

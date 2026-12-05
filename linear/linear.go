@@ -224,18 +224,20 @@ func search[S comparable, I, O any](ops []Op[I, O], mask uint64, state S, step S
 		if next, ok := step(state, op.in, op.out); ok && search(ops, rest, next, step, seen, order) {
 			return true
 		}
+		*order = (*order)[:len(*order)-1]
 		// A pending operation was never observed to return, so the
 		// definition allows two things, and both have to be tried. It
 		// may have taken effect — the branch above, which asks step
 		// about the zero Out, the only result a Step can be asked
 		// about for an operation that reported none. Or it may not
 		// have taken effect at all, leaving the state untouched, which
-		// is what this branch tries. Neither uses the state a step
-		// that reported false returned: [Step] leaves that undefined.
+		// is what this branch tries; the operation then linearizes
+		// nowhere and does not appear in the order. Neither uses the
+		// state a step that reported false returned: [Step] leaves
+		// that undefined.
 		if op.pending() && search(ops, rest, state, step, seen, order) {
 			return true
 		}
-		*order = (*order)[:len(*order)-1]
 	}
 	return false
 }
