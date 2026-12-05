@@ -3,7 +3,6 @@ package fuzztape
 import (
 	"bytes"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,16 +15,6 @@ import (
 
 	"github.com/tmc/fuzztape/internal/fuzzfile"
 )
-
-// seedFlag is registered only in a test binary, so that a program that
-// imports the package for Machine.Exec does not find a fuzztape flag on
-// its command line.
-var seedFlag = func() *int64 {
-	if !testing.Testing() {
-		return new(int64)
-	}
-	return flag.Int64("fuzztape.seed", 0, "seed for fuzztape Machine.Run case generation (0 derives one)")
-}()
 
 // An Op is one operation of a stateful property test.
 type Op[S any] struct {
@@ -214,14 +203,26 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 // Run checks the machine inside an ordinary test: first every seed
 // input saved under testdata/fuzz for Name, then iters pseudo-random
 // inputs; iters <= 0 means 100. Inputs that report a score with
-// [T.Target] guide the later ones toward higher scores. The seed is printed and can be pinned
-// with -fuzztape.seed. On failure Run shrinks the failing input, logs
-// the minimal op sequence, and (if Name is set) saves the input to
-// testdata/fuzz/ for permanent replay.
+// [T.Target] guide the later ones toward higher scores. On failure Run
+// shrinks the failing input, logs the minimal op sequence, and (if Name
+// is set) saves the input to testdata/fuzz/ for permanent replay.
 //
 // Once every random case has passed, Run logs a census of them and
 // makes the health checks [Machine.Health] configures, failing t if the
 // run tested too little; see [Health].
+//
+// The random inputs come from a fresh seed on every run: in Go most
+// repositories run no continuous -fuzz job, so repeated go test and CI
+// runs are where Run explores, and -count=N must not repeat identical
+// work. Run logs the seed with the go test command that reruns it;
+// -fuzztape.seed=N pins it. -fuzztape.seed=name derives the seed from
+// the test's name instead, so the test draws the same inputs on every
+// run, for a team that wants a deterministic gate on each change.
+// Because mutants are made from what earlier cases decoded to, a seed
+// names the same cases only for a machine that decodes an input the
+// same way every time, and only when every case runs: a -test.run
+// pattern selecting one case changes the mutants after the cases it
+// skips.
 //
 // Replaying the corpus here is what keeps the two modes symmetric: a
 // failure found by Run is saved as a seed, and that seed is then
@@ -245,11 +246,8 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	if iters <= 0 {
 		iters = 100
 	}
-	seed := *seedFlag
-	if seed == 0 {
-		seed = time.Now().UnixNano()
-	}
-	t.Logf("fuzztape: seed %d (rerun with -fuzztape.seed=%d)", seed, seed)
+	seed := seedFlag.seed(t.Name())
+	t.Logf("fuzztape: seed %d (rerun: %s)", seed, rerun(t.Name(), seed))
 	s := newSearch(seed, iters)
 	h := newHealth(m.Ops)
 	var data []byte
