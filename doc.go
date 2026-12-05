@@ -97,6 +97,12 @@ Setting [Machine.Bubble] runs each case inside a [testing/synctest]
 bubble: time is virtual, and the bubble's exit check turns every case
 into a goroutine-leak check.
 
+While a [runtime/trace] is being recorded, as under go test -trace,
+each applied op runs in a trace region named "fuzztape.op/" followed
+by the op's Name, and each Check in one named "fuzztape.check". The
+sched subpackage adds "sched.release/" regions for the goroutines it
+releases.
+
 # The T
 
 Ops, Init, and Check receive a [T]: the tape they draw from and the

@@ -1,11 +1,13 @@
 package fuzztape
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"runtime/trace"
 	"strings"
 	"sync"
 	"testing"
@@ -586,7 +588,15 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		e.record = &e.result.Records[len(e.result.Records)-1]
 		e.phase, e.op, e.failed = PhaseApply, len(e.result.Records)-1, false
 		e.mu.Unlock()
-		reason, ok := apply(t, op, s)
+		var reason string
+		var ok bool
+		if trace.IsEnabled() {
+			trace.WithRegion(context.Background(), "fuzztape.op/"+op.Name, func() {
+				reason, ok = apply(t, op, s)
+			})
+		} else {
+			reason, ok = apply(t, op, s)
+		}
 		t.closeSpans(0)
 		e.mu.Lock()
 		if !ok {
@@ -615,7 +625,13 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 			e.mu.Lock()
 			e.phase, e.failed = PhaseCheck, false
 			e.mu.Unlock()
-			m.Check(t, s)
+			if trace.IsEnabled() {
+				trace.WithRegion(context.Background(), "fuzztape.check", func() {
+					m.Check(t, s)
+				})
+			} else {
+				m.Check(t, s)
+			}
 		}
 	}
 }
