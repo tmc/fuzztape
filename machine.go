@@ -207,6 +207,19 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 // shrinks the failing input, logs the minimal op sequence, and (if Name
 // is set) saves the input to testdata/fuzz/ for permanent replay.
 //
+// Run stops at its first failure. With -fuzztape.failures=all it
+// instead tries the rest of its inputs, outside the test, for failures
+// of other kinds: reported from another place, with another format
+// string, or in another phase. It reports, shrinks, and saves each such
+// failure as it did the first, and counts failures of a kind already
+// found without reporting them again. The search stops halfway to the
+// test's deadline, leaving time to shrink what it found. A Bubble
+// machine stops at its first failure even so, because its inputs can
+// run only under the test, where a failure cannot be taken back, and
+// so does every machine under go test -failfast, which runs no subtest
+// after one has failed. Run stops at its first failure by default, as
+// Hegel does.
+//
 // Once every random case has passed, Run logs a census of them and
 // makes the health checks [Machine.Health] configures, failing t if the
 // run tested too little; see [Health].
@@ -250,11 +263,20 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	t.Logf("fuzztape: seed %d (rerun: %s)", seed, rerun(t.Name(), seed))
 	s := newSearch(seed, iters)
 	h := newHealth(m.Ops)
-	var data []byte
+	var fs failures
 	hunt(s, iters, func(i int, d []byte) (map[string]float64, bool, bool) {
+		name := fmt.Sprintf("case%04d", i)
 		var r Result
+		if len(fs.found) > 0 {
+			r, novel := m.again(t, name, d, w, &fs)
+			if novel {
+				t.Logf("fuzztape: %s fails differently from the %d failure(s) before it", name, len(fs.found)-1)
+				m.reportFailure(t, d, w)
+			}
+			return r.targets, r.Failure == nil, fs.more()
+		}
 		ran := false
-		ok := t.Run(fmt.Sprintf("case%04d", i), func(t *testing.T) {
+		ok := t.Run(name, func(t *testing.T) {
 			ran = true
 			m.runTape(t, d, true, nil, &r, w, h, nil)
 		})
@@ -266,17 +288,20 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 		} else {
 			h.filtered++
 		}
-		if !ok {
-			data = d
-			return nil, false, false
+		if ok {
+			return r.targets, true, !h.stop(m.Health, iters)
 		}
-		return r.targets, true, !h.stop(m.Health, iters)
+		fs.add(t, r.Failure)
+		m.reportFailure(t, d, w)
+		return nil, false, failuresFlag.all && !m.Bubble && !failFast() && fs.more()
 	})
 	if len(s.labels) > 0 {
 		t.Logf("fuzztape: target max %s", s)
 	}
-	if data != nil {
-		m.reportFailure(t, data, w)
+	if len(fs.found) > 0 {
+		if len(fs.found) > 1 || fs.dups > 0 {
+			t.Logf("fuzztape: %d distinct failure(s), each shrunk above; %d more case(s) failed as an earlier one did", len(fs.found), fs.dups)
+		}
 		return
 	}
 	h.report(t, m.Health)

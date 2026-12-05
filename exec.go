@@ -397,13 +397,16 @@ func (e *execution[S]) panicked(r any, site string) {
 		e.result.Failure = nil
 	}
 	e.mu.Unlock()
+	// The failure is recorded without the stack, so that a panic has
+	// one identity whether or not it was reported with one: Run finds
+	// a failure under the test, with stacks, and replays it outside.
 	format, args := "fuzztape: %s panicked: %v", []any{where, r}
+	e.fail(site, format, args...)
 	if e.stacks {
 		// The stack is captured here, at the recover, where the
 		// panicking frames are still on it.
 		format, args = format+"\n\n%s", append(args, debug.Stack())
 	}
-	e.fail(site, format, args...)
 	e.reporter.Errorf(format, args...)
 }
 
