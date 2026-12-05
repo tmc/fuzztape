@@ -46,6 +46,7 @@ func TestCleanupStopsChoiceLogOnFatalfChild(t *testing.T) {
 	if os.Getenv("FUZZTAPE_CANARY") != "1" {
 		t.Skip("run by TestCleanupStopsChoiceLogOnFatalf")
 	}
+	t.Chdir(t.TempDir())
 	m := fuzztape.Machine[*sched.Scheduler]{
 		Bubble: true,
 		Init: func(t *fuzztape.T) *sched.Scheduler {

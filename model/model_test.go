@@ -99,6 +99,7 @@ func TestCorrectImplementationPasses(t *testing.T) {
 // does not fail this test.
 func TestCanary(t *testing.T) {
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
+		t.Chdir(t.TempDir())
 		machine(true).Run(t, 2000)
 		return
 	}
@@ -232,6 +233,7 @@ func TestOpReject(t *testing.T) {
 // onto the shared OpFunc callsite, including when an op name contains %.
 func TestOpDistinctFailures(t *testing.T) {
 	if os.Getenv("MODEL_SUBPROCESS") == "distinct" {
+		t.Chdir(t.TempDir())
 		m := &fuzztape.Machine[model.Pair[struct{}, struct{}]]{
 			Init: model.Init(
 				func(*fuzztape.T) struct{} { return struct{}{} },

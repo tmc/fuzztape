@@ -15,6 +15,7 @@ import (
 // reproduce and draws reports no ops.
 func TestBubbleFailfast(t *testing.T) {
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
+		t.Chdir(t.TempDir())
 		switch os.Getenv("FUZZTAPE_FAILFAST") {
 		case "leak":
 			leaker.Run(t, 200)

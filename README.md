@@ -75,8 +75,9 @@ which makes every case a goroutine-leak check as well.
 When a case fails, `Run` replays it to confirm the failure, shrinks it
 by editing the choices it decoded to (op selections, integers, lengths,
 bytes), and saves the result under `testdata/fuzz/<Name>`; with `Name`
-unset it saves nothing. When every case passes, `Run` checks the run's
-health and fails a machine that tested almost nothing: most cases
+unset it saves under a directory named for the test, such as
+`testdata/fuzz/TestStack`. When every case passes, `Run` checks the
+run's health and fails a machine that tested almost nothing: most cases
 rejected, most inputs exhausted before the first op, or an op that
 never applied. `Machine.Health` sets the thresholds.
 

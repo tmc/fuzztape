@@ -81,7 +81,8 @@ integers, lengths, bytes), and saves the smallest input that still fails
 the same way. An input that does not fail again is saved unshrunk.
 Setting FUZZTAPE_SHRINK=bytes in the environment shrinks with the
 byte-level passes alone, an escape hatch for a machine the choice
-shrinker handles badly. With [Machine.Name] unset, nothing is saved.
+shrinker handles badly. With [Machine.Name] unset, Run saves under a
+directory named for the test.
 
 [Machine.Run] seeds its random cases from the clock, so repeated runs
 try new inputs, and logs the seed with the go test command that reruns

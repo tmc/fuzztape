@@ -92,6 +92,7 @@ func TestSafeImplementationPasses(t *testing.T) {
 // before either writes.
 func TestCanary(t *testing.T) {
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
+		t.Chdir(t.TempDir())
 		machine(false).Run(t, 3000)
 		return
 	}

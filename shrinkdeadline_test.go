@@ -18,6 +18,7 @@ func TestShrinkDeadline(t *testing.T) {
 		if os.Getenv("FUZZTAPE_SLOW_SHRINK") != "1" {
 			t.Skip("child only")
 		}
+		t.Chdir(t.TempDir())
 		m := Machine[*int]{
 			Init: func(*T) *int { return new(int) },
 			Ops: []Op[*int]{{Name: "slow", Apply: func(t *T, n *int) {

@@ -498,6 +498,7 @@ var cleanupFailer = Machine[*counter]{
 // listening, losing both.
 func TestCleanupFailureIsAttributed(t *testing.T) {
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
+		t.Chdir(t.TempDir())
 		cleanupFailer.Run(t, 1)
 		return
 	}
@@ -515,6 +516,7 @@ func TestCleanupFailureIsAttributed(t *testing.T) {
 // does not fail this test.
 func TestMachineCanary(t *testing.T) {
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
+		t.Chdir(t.TempDir())
 		canary.Run(t, 2000)
 		return
 	}
@@ -578,6 +580,7 @@ var bubblePanicker = Machine[*counter]{Bubble: true, Init: panicker.Init, Ops: p
 // shrank depended on a flag that has nothing to do with panics.
 func TestMachineBubblePanicCanary(t *testing.T) {
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
+		t.Chdir(t.TempDir())
 		bubblePanicker.Run(t, 2000)
 		return
 	}
@@ -677,6 +680,7 @@ var leaker = Machine[*counter]{
 // test.
 func TestMachineBubbleCanary(t *testing.T) {
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
+		t.Chdir(t.TempDir())
 		leaker.Run(t, 200)
 		return
 	}

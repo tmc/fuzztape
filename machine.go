@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -115,11 +117,18 @@ type Machine[S any] struct {
 	// upper bound: a sequence also ends when the input runs out, which
 	// for short inputs happens well before MaxOps.
 	MaxOps int
-	// Name, if set, is the fuzz target name (e.g. "FuzzStreamMachine")
-	// whose seed corpus under testdata/fuzz/ [Machine.Run] replays
-	// before its random cases and saves shrunk failing inputs to, so a
-	// failure found by either mode becomes a seed input replayed by
-	// both.
+	// Name is the fuzz target name (e.g. "FuzzStreamMachine") whose
+	// seed corpus under testdata/fuzz/ [Machine.Run] replays before its
+	// random cases and saves shrunk failing inputs to, so a failure
+	// found by either mode becomes a seed input replayed by both.
+	//
+	// If Name is empty, Run uses the test's name instead, with '/', '%',
+	// '#' and the characters some file systems reject written as %XX:
+	// TestX/sub saves under testdata/fuzz/TestX%2Fsub. A second Run on
+	// the same test that also leaves Name empty uses TestX#2, a third
+	// TestX#3, and so on. Every test, subtest and Run call thus keeps
+	// its own corpus, which go test -fuzz does not read; set Name to a
+	// fuzz target's name to share one with it.
 	Name string
 	// Bubble runs each input's op sequence inside a testing/synctest
 	// bubble: time is virtual, and the bubble's exit check reports any
@@ -215,8 +224,8 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 // op or one drawn value copied over another of the same name or kind,
 // which reaches failures that need two ops to agree on a value. On
 // failure Run shrinks the failing input, logs the minimal op sequence,
-// and (if Name is set) saves the input to testdata/fuzz/ for permanent
-// replay.
+// and saves the input under testdata/fuzz/ for permanent replay, in
+// the directory [Machine.Name] describes.
 //
 // Run stops at its first failure. With -fuzztape.failures=all it
 // instead tries the rest of its inputs, outside the test, for failures
@@ -261,6 +270,9 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	if err := m.validate(); err != nil {
 		t.Helper()
 		t.Fatal(err)
+	}
+	if m.Name == "" {
+		m.Name = defaultName(t)
 	}
 	w := m.startWatchdog()
 	defer w.stop()
@@ -319,6 +331,52 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	h.report(t, m.Health)
 }
 
+// defaultRuns counts, per test, the Runs that left Machine.Name empty.
+var defaultRuns struct {
+	sync.Mutex
+	n map[*testing.T]int
+}
+
+// defaultName returns the corpus name for a Run on t with no
+// Machine.Name: t.Name() escaped by escapeName, and "#n" for the nth
+// such Run on t after the first.
+func defaultName(t *testing.T) string {
+	defaultRuns.Lock()
+	if defaultRuns.n == nil {
+		defaultRuns.n = make(map[*testing.T]int)
+	}
+	defaultRuns.n[t]++
+	n := defaultRuns.n[t]
+	defaultRuns.Unlock()
+	name := escapeName(t.Name())
+	if n == 1 {
+		t.Cleanup(func() {
+			defaultRuns.Lock()
+			delete(defaultRuns.n, t)
+			defaultRuns.Unlock()
+		})
+		return name
+	}
+	return name + "#" + strconv.Itoa(n)
+}
+
+// escapeName makes a test name one directory name: it writes '/', '%',
+// '#', control bytes and the characters Windows rejects in file names
+// as %XX. Because '%' is escaped too, distinct names stay distinct, and
+// because '#' is, a "#n" suffix cannot be confused with a name.
+func escapeName(name string) string {
+	var b strings.Builder
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c < 0x20 || c == 0x7f || strings.IndexByte(`/\%#:*?"<>|`, c) >= 0 {
+			fmt.Fprintf(&b, "%%%02X", c)
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
 // reportFailure shrinks a failing input, which failed as found, logs the
 // result, and saves it as a seed for permanent replay.
 func (m Machine[S]) reportFailure(t *testing.T, data []byte, found *Failure, w *watchdog) {
@@ -331,12 +389,10 @@ func (m Machine[S]) reportFailure(t *testing.T, data []byte, found *Failure, w *
 	data = out
 	// The seed is saved before draws executes the input once more, so a
 	// test killed at its deadline during that execution has it.
-	if m.Name != "" {
-		if path, err := writeCorpusFile(m.Name, data); err != nil {
-			t.Logf("fuzztape: save corpus file: %v", err)
-		} else {
-			t.Logf("fuzztape: saved failing input to %s", path)
-		}
+	if path, err := writeCorpusFile(m.Name, data); err != nil {
+		t.Logf("fuzztape: save corpus file: %v", err)
+	} else {
+		t.Logf("fuzztape: saved failing input to %s", path)
 	}
 	if td, ok := t.Deadline(); !fits(time.Now(), td, ok, cost) {
 		t.Logf("fuzztape: no time left before the test's deadline to report the draws")
@@ -383,12 +439,9 @@ func (m Machine[S]) execT(t *testing.T, data []byte, w *watchdog, splits *[]int,
 }
 
 // replaySeeds runs every seed input saved for the machine's Name and
-// reports whether all of them passed. It is a no-op when Name is unset
-// or the corpus directory does not exist.
+// reports whether all of them passed. It is a no-op when the corpus
+// directory does not exist.
 func (m Machine[S]) replaySeeds(t *testing.T, w *watchdog) bool {
-	if m.Name == "" {
-		return true
-	}
 	dir := filepath.Join("testdata", "fuzz", m.Name)
 	entries, err := corpusEntries(dir)
 	if err != nil {

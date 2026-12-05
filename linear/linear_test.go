@@ -105,6 +105,7 @@ func TestCorrectRegisterIsLinearizable(t *testing.T) {
 // supplied, and only the order rules it out.
 func TestCanary(t *testing.T) {
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
+		t.Chdir(t.TempDir())
 		machine(true).Run(t, 3000)
 		return
 	}

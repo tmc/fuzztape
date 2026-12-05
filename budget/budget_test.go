@@ -74,6 +74,7 @@ func TestLedgerBalances(t *testing.T) {
 // on the visible state would see.
 func TestLedgerCanary(t *testing.T) {
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
+		t.Chdir(t.TempDir())
 		poolMachine(true).Run(t, 2000)
 		return
 	}
@@ -206,6 +207,7 @@ func (r *recorder) runCleanups() {
 // report as distinct failures under -fuzztape.failures=all.
 func TestLedgerDistinctFailures(t *testing.T) {
 	if os.Getenv("BUDGET_SUBPROCESS") == "distinct" {
+		t.Chdir(t.TempDir())
 		m := &fuzztape.Machine[*budget.Ledger]{
 			Init: func(t *fuzztape.T) *budget.Ledger {
 				l := new(budget.Ledger)

@@ -97,6 +97,7 @@ var seedMachine = Machine[*int]{
 // -fuzztape.seed=name, and reproduced by the command the log line gives.
 func TestSeedRuns(t *testing.T) {
 	if os.Getenv("FUZZTAPE_CANARY") == "1" && os.Getenv("FUZZTAPE_SEEDRUN") == "1" {
+		t.Chdir(t.TempDir())
 		seedMachine.Run(t, 1000)
 		return
 	}

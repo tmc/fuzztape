@@ -56,7 +56,11 @@ func TestRunReportsEachFailure(t *testing.T) {
 			// unless Run stops at the first failure.
 			iters = 1 << 30
 		}
-		twoBugs(name == "bubble", name == "flaky", name == "panic").Run(t, iters)
+		m := twoBugs(name == "bubble", name == "flaky", name == "panic")
+		if name == "unnamed" {
+			m.Name = ""
+		}
+		m.Run(t, iters)
 		return
 	}
 	tests := []struct {
@@ -66,23 +70,26 @@ func TestRunReportsEachFailure(t *testing.T) {
 		failed int // failing case subtests
 		saved  int // distinct corpus files
 		wants  []string
+		once   []string // wanted exactly once
 	}{
 		{"plain", []string{"-fuzztape.failures=all"}, 2, 2, 2, []string{"bug A", "bug B", "fails differently from the 1 failure(s) before it",
-			"not reported again", "2 distinct failure(s), each shrunk above"}},
+			"not reported again", "2 distinct failure(s), each shrunk above"}, nil},
 		{"flaky", []string{"-fuzztape.failures=all"}, 1, 1, 2, []string{"bug A", "fails differently from the 1 failure(s) before it",
 			"bug B: 254) but passed when replayed under it",
 			"did not reproduce in 4 replays", "failing input, not shrunk",
-			"2 distinct failure(s), each shrunk above"}},
-		{"bubble", []string{"-fuzztape.failures=all"}, 1, 1, 1, nil},
+			"2 distinct failure(s), each shrunk above"}, nil},
+		{"bubble", []string{"-fuzztape.failures=all"}, 1, 1, 1, nil, nil},
 		// The first panic is found under the test, with its stack
 		// reported, and the rest outside it; they are one failure.
 		{"panic", []string{"-fuzztape.failures=all"}, 1, 1, 1, []string{"a panicked", "not reported again",
-			"1 distinct failure(s), each shrunk above"}},
-		{"default", nil, 1, 1, 1, nil},
-		{"first", []string{"-fuzztape.failures=first"}, 1, 1, 1, nil},
-		{"failfast", []string{"-fuzztape.failures=all", "-test.failfast"}, 1, 1, 1, nil},
+			"1 distinct failure(s), each shrunk above"}, nil},
+		{"default", nil, 1, 1, 1, nil, nil},
+		{"first", []string{"-fuzztape.failures=first"}, 1, 1, 1, nil, nil},
+		{"failfast", []string{"-fuzztape.failures=all", "-test.failfast"}, 1, 1, 1, nil, nil},
+		{"unnamed", []string{"-fuzztape.failures=all"}, 2, 2, 2,
+			[]string{"testdata/fuzz/TestRunReportsEachFailure/"}, nil},
 		// A search that went on would take half the 60s timeout.
-		{"failfast-long", []string{"-fuzztape.failures=all", "-test.failfast", "-test.timeout=60s"}, 1, 1, 1, nil},
+		{"failfast-long", []string{"-fuzztape.failures=all", "-test.failfast", "-test.timeout=60s"}, 1, 1, 1, nil, nil},
 	}
 	failedCase := regexp.MustCompile(`(?m)^    --- FAIL: TestRunReportsEachFailure/case\d+`)
 	saved := regexp.MustCompile(`saved failing input to (\S+)`)
@@ -117,6 +124,11 @@ func TestRunReportsEachFailure(t *testing.T) {
 				t.Errorf("saved %d distinct corpus files, want %d; output:\n%s", len(paths), tt.saved, out)
 			}
 			wantAll(t, out, tt.wants...)
+			for _, w := range tt.once {
+				if n := strings.Count(out, w); n != 1 {
+					t.Errorf("%q appears %d times, want once; output:\n%s", w, n, out)
+				}
+			}
 		})
 	}
 }
@@ -127,6 +139,7 @@ func TestRunReportsEachFailure(t *testing.T) {
 // 6s -timeout.
 func TestRunSearchDeadline(t *testing.T) {
 	if os.Getenv("FUZZTAPE_CANARY") == "1" && os.Getenv("FUZZTAPE_SLOW_SEARCH") == "1" {
+		t.Chdir(t.TempDir())
 		Machine[*int]{
 			Init: func(*T) *int { time.Sleep(20 * time.Millisecond); return new(int) },
 			Ops: []Op[*int]{{Name: "a", Apply: func(t *T, _ *int) {
