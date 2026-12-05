@@ -50,6 +50,9 @@ type Op[I, O any] struct {
 	in   I
 	out  O
 
+	expect    O
+	hasExpect bool
+
 	h          *History[I, O]
 	start, end int
 }
@@ -95,6 +98,33 @@ func (op *Op[I, O]) Done(out O) {
 	op.out = out
 	op.end = op.h.clock
 	op.h.clock++
+}
+
+// Expect records the result op would have returned had it taken effect,
+// without completing it. A pending operation that did take effect is
+// offered to [Step] with this result instead of the zero Out, so a
+// mutating operation whose legal result is non-zero (Withdraw returning
+// true, a CAS returning true) is not rejected for returning the zero
+// value. The operation stays pending: it may still be linearized as
+// having had no effect. Expect has no effect on a completed operation.
+// It panics if op was not returned by [History.Start].
+func (op *Op[I, O]) Expect(out O) {
+	if op.h == nil {
+		panic("linear: Expect called on Op not returned by History.Start")
+	}
+	op.h.mu.Lock()
+	defer op.h.mu.Unlock()
+	if op.pending() {
+		op.expect, op.hasExpect = out, true
+	}
+}
+
+// result returns the result to offer step for op.
+func (op *Op[I, O]) result() O {
+	if op.pending() && op.hasExpect {
+		return op.expect
+	}
+	return op.out
 }
 
 // pending reports whether the operation never returned.
@@ -149,8 +179,11 @@ func formatOps[I, O any](ops []Op[I, O]) string {
 // return anything alongside false.
 //
 // An operation still pending at the end of the history is offered to
-// step with the zero Out, because no result was observed for it. A
-// step that rejects that is not taken to mean the operation cannot go
+// step with the zero Out, because no result was observed for it,
+// unless the caller named the result it would have returned with
+// [Op.Expect]; an operation whose legal result is not the zero Out,
+// such as a Withdraw that returns true, needs that. A step that
+// rejects that result is not taken to mean the operation cannot go
 // there: the search also tries the same point with the operation
 // having had no effect at all.
 type Step[S, I, O any] func(s S, in I, out O) (next S, ok bool)
@@ -221,15 +254,15 @@ func search[S comparable, I, O any](ops []Op[I, O], mask uint64, state S, step S
 		}
 		rest := mask &^ (1 << i)
 		*order = append(*order, op.name)
-		if next, ok := step(state, op.in, op.out); ok && search(ops, rest, next, step, seen, order) {
+		if next, ok := step(state, op.in, op.result()); ok && search(ops, rest, next, step, seen, order) {
 			return true
 		}
 		*order = (*order)[:len(*order)-1]
 		// A pending operation was never observed to return, so the
 		// definition allows two things, and both have to be tried. It
 		// may have taken effect — the branch above, which asks step
-		// about the zero Out, the only result a Step can be asked
-		// about for an operation that reported none. Or it may not
+		// about the result given to [Op.Expect], or the zero Out if
+		// none was. Or it may not
 		// have taken effect at all, leaving the state untouched, which
 		// is what this branch tries; the operation then linearizes
 		// nowhere and does not appear in the order. Neither uses the

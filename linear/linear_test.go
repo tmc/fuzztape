@@ -366,3 +366,45 @@ func TestCheckOrderOmitsPendingNoEffect(t *testing.T) {
 		t.Errorf("order = %q, want %q", got, "read")
 	}
 }
+
+// withdraw is a bank balance: the input is the amount, the output is
+// whether the withdrawal succeeded.
+func withdraw(s int, in int, out bool) (int, bool) {
+	if s >= in {
+		return s - in, out
+	}
+	return s, !out
+}
+
+// TestCheckExpectPendingNonZero covers a pending mutating operation
+// whose legal result is non-zero. The 70 can only fail if the pending
+// 50 took effect first, and that withdrawal succeeds, so offering it
+// the zero Out (false) would reject a linearizable history.
+func TestCheckExpectPendingNonZero(t *testing.T) {
+	build := func(expect bool) *linear.History[int, bool] {
+		h := new(linear.History[int, bool])
+		p := h.Start("withdraw50", 50) // never completes
+		if expect {
+			p.Expect(true)
+		}
+		w := h.Start("withdraw70", 70)
+		w.Done(false)
+		return h
+	}
+	if _, ok := linear.Check(build(true), 100, withdraw); !ok {
+		t.Error("rejected a linearizable history with Expect")
+	}
+	if _, ok := linear.Check(build(false), 100, withdraw); ok {
+		t.Error("accepted without Expect; the zero Out is the documented default")
+	}
+}
+
+func TestExpectPanicsOnZeroOp(t *testing.T) {
+	defer func() {
+		if r := recover(); r == nil {
+			t.Error("Expect on a zero Op did not panic")
+		}
+	}()
+	var op linear.Op[int, bool]
+	op.Expect(true)
+}
