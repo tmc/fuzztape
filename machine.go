@@ -249,6 +249,10 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 // after one has failed. Run stops at its first failure by default, as
 // Hegel does.
 //
+// Under go test -short, Run cuts iters above 50 to a fifth, but to no
+// fewer than 20 or [Health] MinCases, and logs that it did. It still
+// replays every saved input.
+//
 // Once every random case has passed, Run logs a census of them and
 // makes the health checks [Machine.Health] configures, failing t if the
 // run tested too little; see [Health].
@@ -290,6 +294,12 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	}
 	if iters <= 0 {
 		iters = 100
+	}
+	if testing.Short() && iters > 50 {
+		if n := max(iters/5, m.Health.MinCases, minCasesDefault); n < iters {
+			t.Logf("fuzztape: -short: scaling %d cases to %d", iters, n)
+			iters = n
+		}
 	}
 	seed := seedFlag.seed(t.Name())
 	t.Logf("fuzztape: seed %d (rerun: %s)", seed, rerun(t.Name(), seed))

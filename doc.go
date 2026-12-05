@@ -84,6 +84,10 @@ byte-level passes alone, an escape hatch for a machine the choice
 shrinker handles badly. With [Machine.Name] unset, Run saves under a
 directory named for the test.
 
+Under go test -short, when asked for more than 50 random cases,
+[Machine.Run] runs a fifth of them (at least 20, or [Health.MinCases]
+if higher) and still replays every saved input.
+
 [Machine.Run] seeds its random cases from the clock, so repeated runs
 try new inputs, and logs the seed with the go test command that reruns
 it. Two flags change that:

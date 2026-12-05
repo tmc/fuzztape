@@ -81,6 +81,9 @@ run's health and fails a machine that tested almost nothing: most cases
 rejected, most inputs exhausted before the first op, or an op that
 never applied. `Machine.Health` sets the thresholds.
 
+Under `go test -short`, `Run` runs a fifth of its random cases (at least
+20) and still replays every saved input.
+
 `Run` seeds its cases from the clock and logs the seed with the command
 that reruns it:
 
