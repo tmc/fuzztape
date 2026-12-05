@@ -61,15 +61,20 @@ const maxMutant = 4096
 
 // A search generates the inputs [Machine.Run] tries.
 //
-// Most inputs are drawn from cases, in the order Run has always drawn
-// them. After a random input passes, the next spliceRounds inputs are
-// span mutants of it (see spliceSpans), which copy one op or drawn value
-// of the input over another of the same name or kind: what a failure
-// needing two ops to agree on a value requires, and random bytes almost
-// never supply.
+// Until some input reports a [T.Target] score, every input is drawn from
+// cases exactly as Run always has, so a seed names the same inputs it
+// did before guidance existed, whatever they decode to.
 //
-// Once some input reports a [T.Target] score, and after the first quarter
-// of the budget, three inputs in four are mutants of the best input for
+// Once one has, each random input that passes is followed by
+// spliceRounds span mutants of it (see spliceSpans), which copy one op or
+// drawn value of the input over another of the same name or kind: what a
+// failure needing two ops to agree on a value requires, and random bytes
+// almost never supply. Splicing is reserved for guided machines because
+// it spends cases random inputs would otherwise get, and a machine whose
+// bugs random inputs find is found later for it.
+//
+// After the first quarter of the budget, three inputs in four are mutants
+// of the best input for
 // one label, the labels taken in turn; the fourth is generated as above,
 // which keeps exploring and can displace a best input on its own. Half
 // the guided inputs step one wide integer choice of the input a climb
@@ -92,6 +97,10 @@ type search struct {
 	splice  scored
 	splices int
 	random  bool // whether the last input returned was a random one
+
+	// spliceAlways makes span mutants before any input has scored.
+	// It is for tests and benchmarks of splicing.
+	spliceAlways bool
 
 	// climbs holds the choice-stepping climb on each label's best
 	// input, and climbing the climb the last input returned stepped.
@@ -149,10 +158,6 @@ func (s *search) next() []byte {
 // ties lets the climb drift across plateaus, where no single byte edit
 // raises the score.
 func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64) {
-	if s.random && log != nil {
-		s.splice = scored{data: data, log: log}
-		s.splices = spliceRounds
-	}
 	c := s.climbing
 	for label, v := range scores {
 		b, ok := s.best[label]
@@ -174,6 +179,10 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 	}
 	if c != nil {
 		c.observe(nil, nil, math.Inf(-1))
+	}
+	if s.random && log != nil && (len(s.labels) > 0 || s.spliceAlways) {
+		s.splice = scored{data: data, log: log}
+		s.splices = spliceRounds
 	}
 }
 

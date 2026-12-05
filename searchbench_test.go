@@ -25,6 +25,16 @@ func newSearchBug[S any](name string, m Machine[S]) searchBug {
 	return searchBug{name, func(seed int64, budget int) int { return casesToFailure(m, seed, budget) }}
 }
 
+// splicedBug is newSearchBug with span mutants made from the first case,
+// as they are once a machine reports a T.Target score.
+func splicedBug[S any](name string, m Machine[S]) searchBug {
+	return searchBug{name + "/splice", func(seed int64, budget int) int {
+		s := newSearch(seed, budget)
+		s.spliceAlways = true
+		return casesToFailureIn(m, s, budget)
+	}}
+}
+
 // session is the state of staleToken: a login session whose token can be
 // rotated, and resumed after a logout.
 type session struct {
@@ -108,8 +118,11 @@ func when[S any](op Op[S], f func(S) bool) Op[S] {
 func searchBugs() []searchBug {
 	return []searchBug{
 		newSearchBug("retry>5", retryBug(5).machine(armOff)),
+		splicedBug("retry>5", retryBug(5).machine(armOff)),
 		newSearchBug("staleToken", staleToken()),
+		splicedBug("staleToken", staleToken()),
 		newSearchBug("dupRecord", dupRecord()),
+		splicedBug("dupRecord", dupRecord()),
 		newSearchBug("secret/on", secretValue(armOn)),
 		newSearchBug("queue>30/on", queueBug(30).machine(armOn)),
 		newSearchBug("retry>15/on", retryBug(15).machine(armOn)),

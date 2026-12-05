@@ -16,9 +16,17 @@ type region struct{ start, end int }
 
 // regions returns the regions of log's spans and choices that can be
 // copied over one another, grouped so that the members of a group decode
-// alike: spans by label, and choices by kind and bound. Groups with fewer
-// than two members are left out, and the groups are in a fixed order, so
-// that a choice among them made with a seeded source is reproducible.
+// alike: spans by label and the kind and bound of their first choice,
+// and choices by kind and bound. Groups with fewer than two members are
+// left out, and the groups are in a fixed order, so that a choice among
+// them made with a seeded source is reproducible.
+//
+// An op's span is taken without its first choice, the IntN selecting
+// the op, which is left out of the choices too. The selector's bound is
+// the number of ops enabled at that step, so its bytes copied to a step
+// where When guards enable others would select another op, or, being a
+// short encoding where a long one was, misalign every choice after it.
+// Copying the rest of the span copies the op's arguments.
 //
 // The Init span, which every input has exactly once, is left out, as is
 // any span or choice that ran past the end of the input, whose bytes are
@@ -32,18 +40,27 @@ func regions(log *choiceLog) [][]region {
 		}
 		byKey[key] = append(byKey[key], r)
 	}
+	selector := map[int]bool{} // indices of the choices selecting ops
 	for k, s := range log.spans {
 		if k == 0 && s.label == "Init" || s.start >= s.end || s.end > len(log.choices) {
 			continue
 		}
-		first, last := log.choices[s.start], log.choices[s.end-1]
+		start := s.start
+		if s.depth == 0 {
+			selector[start] = true
+			start++
+		}
+		if start >= s.end {
+			continue
+		}
+		first, last := log.choices[start], log.choices[s.end-1]
 		if last.over {
 			continue
 		}
-		add("span "+s.label, region{first.off, last.off + last.n})
+		add(fmt.Sprintf("span %s %v %d", s.label, first.kind, first.bound), region{first.off, last.off + last.n})
 	}
-	for _, c := range log.choices {
-		if c.over || c.kind == boolChoice {
+	for i, c := range log.choices {
+		if c.over || c.kind == boolChoice || selector[i] {
 			continue
 		}
 		add(fmt.Sprintf("%v %d", c.kind, c.bound), region{c.off, c.off + c.n})
@@ -59,8 +76,8 @@ func regions(log *choiceLog) [][]region {
 
 // spliceSpans returns a mutant of data, whose decoding log recorded, made
 // by copying the bytes of one span or choice over another of its group:
-// two ops of the same name, or two draws of the same kind and bound, made
-// equal. It returns false if log has no group, or if the mutant would
+// the arguments of two ops of the same name, or two draws of the same
+// kind and bound, made equal. It returns false if log has no group, or if the mutant would
 // decode exactly as data does.
 //
 // The mutant keeps data up to the end of what log consumed, then gets
@@ -83,7 +100,8 @@ func spliceSpans(rng *rand.Rand, data []byte, log *choiceLog) ([]byte, bool) {
 		j++
 	}
 	a, b := g[i], g[j]
-	if a.start > b.start {
+	if a.start > b.start || a.start == b.start && a.end < b.end {
+		// a comes first, or holds b if they start together.
 		a, b = b, a
 	}
 	var out []byte

@@ -202,13 +202,14 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 
 // Run checks the machine inside an ordinary test: first every seed
 // input saved under testdata/fuzz for Name, then iters pseudo-random
-// inputs; iters <= 0 means 100. Some of those inputs are mutants of a
-// random input that passed, with one op or drawn value copied over
-// another of the same name or kind, which reaches failures that need two
-// ops to agree on a value. Inputs that report a score with [T.Target]
-// guide the later ones toward higher scores. On failure Run
-// shrinks the failing input, logs the minimal op sequence, and (if Name
-// is set) saves the input to testdata/fuzz/ for permanent replay.
+// inputs; iters <= 0 means 100. Once an input reports a score with
+// [T.Target], later inputs are guided toward higher scores, and some
+// are mutants of a random input that passed, with the arguments of one
+// op or one drawn value copied over another of the same name or kind,
+// which reaches failures that need two ops to agree on a value. On
+// failure Run shrinks the failing input, logs the minimal op sequence,
+// and (if Name is set) saves the input to testdata/fuzz/ for permanent
+// replay.
 //
 // Run stops at its first failure. With -fuzztape.failures=all it
 // instead tries the rest of its inputs, outside the test, for failures
@@ -234,11 +235,11 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 // -fuzztape.seed=N pins it. -fuzztape.seed=name derives the seed from
 // the test's name instead, so the test draws the same inputs on every
 // run, for a team that wants a deterministic gate on each change.
-// Because mutants are made from what earlier cases decoded to, a seed
-// names the same cases only for a machine that decodes an input the
-// same way every time, and only when every case runs: a -test.run
-// pattern selecting one case changes the mutants after the cases it
-// skips.
+// A machine that calls [T.Target] gets mutants made from what earlier
+// cases decoded to, so for it a seed names the same cases only if it
+// decodes an input the same way every time, and only when every case
+// runs: a -test.run pattern selecting one case changes the mutants
+// after the cases it skips.
 //
 // Replaying the corpus here is what keeps the two modes symmetric: a
 // failure found by Run is saved as a seed, and that seed is then

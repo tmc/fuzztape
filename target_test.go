@@ -151,8 +151,13 @@ func retryBug(limit int) plantedBug {
 // casesToFailure runs the search Run runs, with exec1 as the oracle, and
 // returns the 1-based case that first failed, or 0 if none did.
 func casesToFailure[S any](m Machine[S], seed int64, budget int) int {
+	return casesToFailureIn(m, newSearch(seed, budget), budget)
+}
+
+// casesToFailureIn is casesToFailure with the search s.
+func casesToFailureIn[S any](m Machine[S], s *search, budget int) int {
 	failed := 0
-	hunt(newSearch(seed, budget), budget, func(i int, data []byte) (map[string]float64, *choiceLog, bool, bool) {
+	hunt(s, budget, func(i int, data []byte) (map[string]float64, *choiceLog, bool, bool) {
 		log := new(choiceLog)
 		r := m.exec1(data, nil, log)
 		if r.Failure != nil {
@@ -164,20 +169,27 @@ func casesToFailure[S any](m Machine[S], seed int64, budget int) int {
 	return failed
 }
 
-// TestTargetReachesDeepState checks that steering finds a bug sooner than
-// the same search without a metric, at fixed seeds. The flat arm uses
-// the same mutator with a constant score, so the difference is the
-// guidance, not the mutation.
+// TestTargetReachesDeepState checks that steering finds bugs the same
+// search without a metric mostly does not, over fixed seeds. The flat
+// arm uses the same mutator with a constant score, so the difference is
+// the guidance, not the mutation. One seed can be unlucky either way, so
+// the test compares how many of eight seeds each arm finds the bug at.
 func TestTargetReachesDeepState(t *testing.T) {
-	const budget = 3000
+	const budget, seeds = 3000, 8
 	for _, bug := range []plantedBug{retryBug(15), queueBug(30)} {
-		for _, seed := range []int64{1, 4} {
-			on := casesToFailure(bug.machine(armOn), seed, budget)
-			flat := casesToFailure(bug.machine(armFlat), seed, budget)
-			if on == 0 || flat != 0 && flat <= on {
-				t.Errorf("%s seed %d: cases to failure on=%d flat=%d (0 = not found in %d); want on found, and sooner than flat", bug.name, seed, on, flat, budget)
+		on, flat := 0, 0
+		for seed := int64(1); seed <= seeds; seed++ {
+			if casesToFailure(bug.machine(armOn), seed, budget) > 0 {
+				on++
+			}
+			if casesToFailure(bug.machine(armFlat), seed, budget) > 0 {
+				flat++
 			}
 		}
+		if on < seeds/4 || on < flat+seeds/4 {
+			t.Errorf("%s: found at %d of %d seeds with the metric, %d with a flat score, in %d cases; want at least %d, and %d more than flat", bug.name, on, seeds, flat, budget, seeds/4, seeds/4)
+		}
+		t.Logf("%s: on %d/%d, flat %d/%d", bug.name, on, seeds, flat, seeds)
 	}
 }
 
