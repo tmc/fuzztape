@@ -26,6 +26,9 @@ type ReadWriter struct {
 
 	mu       sync.Mutex
 	readErr  error
+	after    int    // bytes left to deliver before afterErr
+	afterErr error  // armed by FailReadAfter; nil when disarmed
+	afterGen uint64 // counts armings, so a Read in flight across one is not charged to it
 	writeErr error
 	drop     int
 	short    bool
@@ -33,17 +36,32 @@ type ReadWriter struct {
 	shortErr error
 }
 
-// Read returns the armed read error, if any, and disarms it;
-// otherwise it reads from RW.
+// Read returns the armed read error, if any, and disarms it. Otherwise
+// it reads from RW, limited by an armed [ReadWriter.FailReadAfter] to the
+// bytes that fault has left to deliver.
 func (f *ReadWriter) Read(p []byte) (int, error) {
 	f.mu.Lock()
 	err := f.readErr
 	f.readErr = nil
+	gen := f.afterGen
+	if err == nil && f.afterErr != nil {
+		if f.after == 0 {
+			err, f.afterErr = f.afterErr, nil
+		} else {
+			p = p[:min(len(p), f.after)]
+		}
+	}
 	f.mu.Unlock()
 	if err != nil {
 		return 0, err
 	}
-	return f.RW.Read(p)
+	n, err := f.RW.Read(p)
+	f.mu.Lock()
+	if f.afterErr != nil && f.afterGen == gen && n > 0 {
+		f.after -= min(n, f.after)
+	}
+	f.mu.Unlock()
+	return n, err
 }
 
 // Write applies the armed faults, at most one per call, and disarms the
@@ -96,6 +114,8 @@ func (f *ReadWriter) shortWrite(p []byte, n int, err error) (int, error) {
 func (f *ReadWriter) Reset() {
 	f.mu.Lock()
 	f.readErr, f.writeErr, f.drop = nil, nil, 0
+	f.after, f.afterErr = 0, nil
+	f.afterGen++
 	f.short, f.shortN, f.shortErr = false, 0, nil
 	f.mu.Unlock()
 }
@@ -104,6 +124,25 @@ func (f *ReadWriter) Reset() {
 func (f *ReadWriter) FailRead(err error) {
 	f.mu.Lock()
 	f.readErr = err
+	f.mu.Unlock()
+}
+
+// FailReadAfter arms err to be returned by the Read that comes after n
+// more bytes have been read. Reads until then return no more than the
+// bytes left, so exactly n bytes are delivered before the error. With n
+// zero it is [ReadWriter.FailRead]; a nil err disarms it.
+//
+// This is the fault FailRead cannot place. A protocol reads a preamble —
+// an HTTP upgrade response, a TLS handshake, a length prefix — before
+// the reply that matters, and FailRead fails the preamble's read. The
+// failure that breaks retries is the lost reply to a request the peer
+// has already acted on: a resume token rotated, a write committed, a
+// lock granted. Failing the read after the preamble leaves the peer
+// committed and the caller unaware.
+func (f *ReadWriter) FailReadAfter(n int, err error) {
+	f.mu.Lock()
+	f.after, f.afterErr = max(n, 0), err
+	f.afterGen++
 	f.mu.Unlock()
 }
 
@@ -159,6 +198,27 @@ func FailReadOp[S any](name string, get func(S) *ReadWriter, errs ...error) fuzz
 		Name: name,
 		Apply: func(t *fuzztape.T, s S) {
 			get(s).FailRead(fuzztape.Pick(t.Tape, errs))
+		},
+	}
+}
+
+// FailReadAfterOp returns an op that arms the ReadWriter selected by get
+// to fail with one of errs after delivering 0 to max more bytes. Both the
+// byte count and the error come off the tape, so a shrunk failure names
+// the read that was cut and where. It panics if errs is empty, or if max
+// is negative or [math.MaxInt].
+func FailReadAfterOp[S any](name string, get func(S) *ReadWriter, max int, errs ...error) fuzztape.Op[S] {
+	mustErrs(errs)
+	if max < 0 {
+		panic("faults: FailReadAfterOp with negative max")
+	}
+	if max == math.MaxInt {
+		panic("faults: FailReadAfterOp with max == math.MaxInt")
+	}
+	return fuzztape.Op[S]{
+		Name: name,
+		Apply: func(t *fuzztape.T, s S) {
+			get(s).FailReadAfter(t.IntN(max+1), fuzztape.Pick(t.Tape, errs))
 		},
 	}
 }
