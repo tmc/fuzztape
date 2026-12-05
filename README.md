@@ -72,10 +72,32 @@ random cases, so a bug found either way is checked by both. Setting
 `Machine.Bubble` runs each case inside a `testing/synctest` bubble,
 which makes every case a goroutine-leak check as well.
 
+When a case fails, `Run` replays it to confirm the failure, shrinks it
+by editing the choices it decoded to (op selections, integers, lengths,
+bytes), and saves the result under `testdata/fuzz/<Name>`; with `Name`
+unset it saves nothing. When every case passes, `Run` checks the run's
+health and fails a machine that tested almost nothing: most cases
+rejected, most inputs exhausted before the first op, or an op that
+never applied. `Machine.Health` sets the thresholds.
+
+`Run` seeds its cases from the clock and logs the seed with the command
+that reruns it:
+
+```
+fuzztape: seed 42 (rerun: go test -run '^TestStack$' -fuzztape.seed=42)
+```
+
+`-fuzztape.seed=name` derives the seed from the test name instead, so a
+CI gate tries the same inputs on every run. `-fuzztape.failures=all`
+keeps searching after the first failure and reports each failure of a
+different kind.
+
 Ops receive a `*fuzztape.T`: the tape they draw from and the failure
 reporting of the test running them. Report a violation with `t.Fatalf`,
 abandon an op that turns out not to apply with `t.Rejectf`, and assert
-what should hold once the sequence has settled from `t.Cleanup`.
+what should hold once the sequence has settled from `t.Cleanup`. Report
+a quantity that grows as the system nears a failure, such as a queue
+depth, with `t.Target`, and `Run` guides later inputs toward higher values.
 
 ## Subpackages
 
@@ -103,7 +125,8 @@ Each addresses one way a stateful test can pass while testing nothing.
 - [`repro`](repro) — a failing input turned into a test you can paste.
 - [`sched`](sched) — goroutine interleaving as a tape decision, so a
   race reproduces exactly from its corpus file and shrinks to the
-  shortest schedule that triggers it.
+  shortest schedule that triggers it. `sched.Explore` instead runs a
+  fixed workload under every ordering of its dependent operations.
 - [`splice`](splice) — new seeds built by crossing corpus inputs at
   operation boundaries, which the byte-level mutator cannot find on its
   own.
