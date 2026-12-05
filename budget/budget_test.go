@@ -201,3 +201,83 @@ func (r *recorder) runCleanups() {
 	}
 	r.cleanups = nil
 }
+
+// TestLedgerDistinctFailures verifies that leaks and unmatched releases
+// report as distinct failures under -fuzztape.failures=all.
+func TestLedgerDistinctFailures(t *testing.T) {
+	if os.Getenv("BUDGET_SUBPROCESS") == "distinct" {
+		m := &fuzztape.Machine[*budget.Ledger]{
+			Init: func(t *fuzztape.T) *budget.Ledger {
+				l := new(budget.Ledger)
+				l.Check(t)
+				return l
+			},
+			Ops: []fuzztape.Op[*budget.Ledger]{
+				{
+					Name: "leak",
+					Apply: func(t *fuzztape.T, l *budget.Ledger) {
+						l.Acquire("conn")
+					},
+				},
+				{
+					Name: "unmatched",
+					Apply: func(t *fuzztape.T, l *budget.Ledger) {
+						l.Release("conn")
+					},
+				},
+			},
+			MaxOps: 2,
+		}
+		m.Run(t, 64)
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLedgerDistinctFailures$", "-fuzztape.failures=all")
+	cmd.Env = append(os.Environ(), "BUDGET_SUBPROCESS=distinct")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("subprocess unexpectedly passed:\n%s", out)
+	}
+	s := string(out)
+	if !strings.Contains(s, "resources outstanding at end of sequence") || !strings.Contains(s, "released without acquiring") {
+		t.Fatalf("expected both leak and unmatched release failures in output:\n%s", s)
+	}
+	if !strings.Contains(s, "2 distinct failure(s)") {
+		t.Fatalf("the leak and the unmatched release were not counted as distinct:\n%s", s)
+	}
+}
+
+// TestAllocOverflow verifies that huge perInputByte or overhead values
+// saturate instead of wrapping around uint64 to a tiny ceiling.
+func TestAllocOverflow(t *testing.T) {
+	const maxUint64 = ^uint64(0)
+	for _, tc := range []struct {
+		name         string
+		perInputByte uint64
+		overhead     uint64
+	}{
+		{"mul overflow", (1 << 63), 0},
+		{"add overflow", 1, maxUint64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &fuzztape.Machine[struct{}]{
+				Init: func(t *fuzztape.T) struct{} {
+					budget.Alloc(t, tc.perInputByte, tc.overhead)
+					return struct{}{}
+				},
+				Ops: []fuzztape.Op[struct{}]{
+					{
+						Name: "alloc",
+						Apply: func(t *fuzztape.T, _ struct{}) {
+							_ = make([]byte, 4096)
+						},
+					},
+				},
+				MaxOps: 2,
+			}
+			if res := m.Exec([]byte{0, 0}); res.Failure != nil {
+				t.Fatalf("Exec failed on overflow ceiling: %v", res.Failure)
+			}
+			m.Run(t, 16)
+		})
+	}
+}

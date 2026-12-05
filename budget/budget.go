@@ -20,6 +20,8 @@ package budget
 
 import (
 	"fmt"
+	"math"
+	"math/bits"
 	"runtime"
 	"slices"
 	"strings"
@@ -102,44 +104,43 @@ func (l *Ledger) Peak(name string) int {
 // then happen before the ledger is read.
 func (l *Ledger) Check(t *fuzztape.T) {
 	t.Cleanup(func() {
-		if msg := l.imbalance(); msg != "" {
-			t.Errorf("budget: %s", msg)
+		leaked, unmatched := l.imbalance()
+		if leaked != "" {
+			t.Errorf("budget: resources outstanding at end of sequence: %s", leaked)
+		}
+		if unmatched != "" {
+			t.Errorf("budget: released without acquiring: %s", unmatched)
 		}
 	})
 }
 
-// imbalance describes what is left over, or returns "" if the ledger
-// balances.
-func (l *Ledger) imbalance() string {
+// imbalance describes what is left over: resources still outstanding
+// and releases that had no matching acquire.
+func (l *Ledger) imbalance() (leaked, unmatched string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var leaked []string
+	var out []string
 	for name, n := range l.out {
 		if n != 0 {
-			leaked = append(leaked, fmt.Sprintf("%s x%d", name, n))
+			out = append(out, fmt.Sprintf("%s x%d", name, n))
 		}
 	}
-	slices.Sort(leaked)
-	b := strings.Builder{}
-	if len(leaked) > 0 {
-		b.WriteString("resources outstanding at end of sequence: ")
-		b.WriteString(strings.Join(leaked, ", "))
+	slices.Sort(out)
+	if len(out) > 0 {
+		leaked = strings.Join(out, ", ")
 	}
 	if len(l.unmatched) > 0 {
-		if b.Len() > 0 {
-			b.WriteString("; ")
-		}
-		unmatched := slices.Clone(l.unmatched)
-		slices.Sort(unmatched)
-		b.WriteString("released without acquiring: ")
-		b.WriteString(strings.Join(slices.Compact(unmatched), ", "))
+		u := slices.Clone(l.unmatched)
+		slices.Sort(u)
+		unmatched = strings.Join(slices.Compact(u), ", ")
 	}
-	return b.String()
+	return leaked, unmatched
 }
 
 // Alloc registers a check that runs when the sequence ends and fails if
 // it allocated more than perInputByte bytes for every byte of the input,
-// plus overhead. Call it from [fuzztape.Machine] Init.
+// plus overhead. Call it from [fuzztape.Machine] Init. A ceiling too
+// large for a uint64 is no ceiling: it saturates rather than wrapping.
 //
 // The measurement is [runtime.MemStats] TotalAlloc, which counts bytes
 // ever allocated and never decreases. That choice is what makes the
@@ -166,7 +167,7 @@ func (l *Ledger) imbalance() string {
 // fuzzing, but real at full fuzzing throughput. Enable it while hunting
 // the unbounded-allocation class, not in every machine forever.
 func Alloc(t *fuzztape.T, perInputByte, overhead uint64) {
-	max := overhead + perInputByte*uint64(t.Len())
+	max := allocCeiling(perInputByte, overhead, uint64(t.Len()))
 	start := totalAlloc()
 	t.Cleanup(func() {
 		if used := totalAlloc() - start; used > max {
@@ -174,6 +175,20 @@ func Alloc(t *fuzztape.T, perInputByte, overhead uint64) {
 				t.Len(), used, max, perInputByte, overhead)
 		}
 	})
+}
+
+// allocCeiling returns overhead + perInputByte*n, saturating at
+// math.MaxUint64 on overflow.
+func allocCeiling(perInputByte, overhead, n uint64) uint64 {
+	hi, prod := bits.Mul64(perInputByte, n)
+	if hi != 0 {
+		return math.MaxUint64
+	}
+	sum, carry := bits.Add64(overhead, prod, 0)
+	if carry != 0 {
+		return math.MaxUint64
+	}
+	return sum
 }
 
 // totalAlloc returns the cumulative bytes allocated by this process.
