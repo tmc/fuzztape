@@ -47,8 +47,9 @@ import (
 	"github.com/tmc/fuzztape"
 )
 
-// maxSteps bounds [Scheduler.Settle] and each [Explore] schedule, so a goroutine that yields
-// forever is reported rather than hanging the run.
+// maxSteps bounds [Scheduler.Settle], New's cleanup and each [Explore]
+// schedule, so a goroutine that yields forever is reported rather than
+// hanging the run.
 const maxSteps = 10000
 
 // LabelKey is the [runtime/pprof] goroutine label under which
@@ -93,11 +94,11 @@ type parked struct {
 // Because [fuzztape.T.Cleanup] runs in last-in, first-out order, call
 // New after registering any cleanup-time assertion that inspects
 // settled state (such as a resource ledger check or linearizability
-// assertion). That ensures [Scheduler.Settle] drains scheduled
-// goroutines before those assertions run.
+// assertion). That ensures the scheduled goroutines are released
+// before those assertions run.
 func New(t *fuzztape.T) *Scheduler {
 	s := &Scheduler{t: t}
-	t.Cleanup(s.Settle)
+	t.Cleanup(s.drain)
 	return s
 }
 
@@ -235,19 +236,16 @@ func (s *Scheduler) release(i int) {
 }
 
 // Settle steps until no goroutine is parked, running the schedule to
-// completion. It is registered as a cleanup by [New], and is also worth
-// calling from an op that must observe a quiesced system.
+// completion. Call it from an op that must observe a quiesced system.
 //
 // A goroutine that parks again every time it is released never lets
 // Settle finish; rather than hang, Settle gives up after a large number
 // of steps and fails the test.
 //
-// The drain it runs from [New]'s cleanup is deterministic even though
-// its choices come from the tape, which by then is usually exhausted: a
-// spent tape decodes every IntN to 0, so the remaining goroutines are
-// released in the order Go started them. Nothing depends on that, but it is worth
-// knowing that the tail of a sequence is not making random choices with
-// bytes that were never in the input.
+// The cleanup registered by [New] does not call Settle. It releases
+// the remaining goroutines in the order Go started them without
+// reading the tape, so the tail of a sequence never makes choices
+// with bytes that were never in the input.
 func (s *Scheduler) Settle() {
 	for n := 0; ; n++ {
 		if n >= maxSteps {
@@ -258,6 +256,25 @@ func (s *Scheduler) Settle() {
 		if !s.Step() {
 			return
 		}
+	}
+}
+
+// drain releases every remaining goroutine in spawn order without
+// drawing from the tape, so cleanup after MaxOps or a failure neither
+// consumes unread tape bytes nor extends the recorded choices. Like
+// [Scheduler.Settle], it gives up after maxSteps releases.
+func (s *Scheduler) drain() {
+	for n := 0; ; n++ {
+		synctest.Wait()
+		if len(s.parked) == 0 {
+			return
+		}
+		if n >= maxSteps {
+			s.t.Errorf("sched: still scheduling after %d steps; a goroutine yields without making progress\nschedule: %s",
+				maxSteps, s.String())
+			return
+		}
+		s.release(0)
 	}
 }
 
