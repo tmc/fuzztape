@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -375,5 +376,50 @@ func FuzzIgnored(f *testing.F) {}
 	}
 	if len(targets) != 0 || len(gaps) != 0 {
 		t.Errorf("targets %v, gaps %v, want nothing from ignored directories", targets, gaps)
+	}
+}
+
+// TestMatrixJSON checks that each matrix pkg is a package pattern the
+// go command accepts when run from the directory given to matrix.
+func TestMatrixJSON(t *testing.T) {
+	for _, tt := range []struct {
+		dir  string
+		pkgs []string
+		want string
+	}{
+		{"", []string{"corpus", "./b", "."}, `[{"pkg":"./corpus","name":"FuzzA"},{"pkg":"./b","name":"FuzzA"},{"pkg":".","name":"FuzzA"}]`},
+		{"mod", []string{"mod/corpus", "mod"}, `[{"pkg":"./corpus","name":"FuzzA"},{"pkg":".","name":"FuzzA"}]`},
+	} {
+		var targets []target
+		for _, p := range tt.pkgs {
+			targets = append(targets, target{Pkg: p, Name: "FuzzA"})
+		}
+		got, err := matrixJSON(tt.dir, targets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != tt.want {
+			t.Errorf("matrixJSON(%q, %q) = %s, want %s", tt.dir, tt.pkgs, got, tt.want)
+		}
+	}
+}
+
+// TestRunRejectsNonPositiveTime builds the command and checks that a
+// zero budget fails before go test is started.
+func TestRunRejectsNonPositiveTime(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the command")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fuzztape")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	write(t, filepath.Join(dir, "a_test.go"), "package a\n\nimport \"testing\"\n\nfunc FuzzOne(f *testing.F) {}\n")
+	for _, d := range []string{"0s", "-1s"} {
+		out, err := exec.Command(bin, "run", "-time="+d, dir).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "-time must be positive") {
+			t.Errorf("-time=%s: err = %v, output %q", d, err, out)
+		}
 	}
 }

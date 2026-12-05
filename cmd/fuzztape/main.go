@@ -38,12 +38,14 @@
 //
 // List prints the targets it found, one "package target" per line.
 //
-// Run fuzzes each target in turn for -time, and reports a table at the
-// end. It exits non-zero if any target failed, and keeps going after a
-// failure rather than stopping at the first: which targets a change
-// broke is more useful than which one it broke first.
+// Run fuzzes each target in turn for -time, which must be positive, and
+// reports a table at the end. It exits non-zero if any target failed,
+// and keeps going after a failure rather than stopping at the first:
+// which targets a change broke is more useful than which one it broke
+// first.
 //
-// Matrix prints the targets as JSON for a GitHub Actions matrix, so a
+// Matrix prints the targets as JSON for a GitHub Actions matrix, each
+// pkg a package pattern relative to dir, such as "./corpus", so a
 // nightly workflow can fan the targets across runners and sidestep the
 // one-target-per-invocation limit entirely:
 //
@@ -127,13 +129,17 @@ func main() {
 			fmt.Printf("%s %s\n", t.Pkg, t.Name)
 		}
 	case "matrix":
-		b, err := json.Marshal(targets)
+		b, err := matrixJSON(dir, targets)
 		if err != nil {
 			log("%v", err)
 			os.Exit(1)
 		}
 		fmt.Println(string(b))
 	case "run":
+		if *fuzztime <= 0 {
+			log("-time must be positive, got %v", *fuzztime)
+			os.Exit(2)
+		}
 		if !run(dir, targets, *fuzztime, *verbose, *tags) {
 			os.Exit(1)
 		}
@@ -144,6 +150,18 @@ func main() {
 		log("%d target(s) could not be decided; see above", len(gaps))
 		os.Exit(1)
 	}
+}
+
+// matrixJSON encodes targets for a CI matrix, with each pkg rewritten
+// by pkgPattern so it is a package pattern the go command accepts when
+// run from dir.
+func matrixJSON(dir string, targets []target) ([]byte, error) {
+	out := make([]target, len(targets))
+	for i, t := range targets {
+		t.Pkg = pkgPattern(dir, t.Pkg)
+		out[i] = t
+	}
+	return json.Marshal(out)
 }
 
 func usage() {
