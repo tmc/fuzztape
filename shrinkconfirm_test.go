@@ -27,8 +27,14 @@ var (
 //     input, and when v < 50 only the first time v is drawn. The
 //     shrinker sees put(0) fail once and keeps it; no replay of it fails.
 //   - "alternate": every put fails at site A on odd executions only.
+//   - "plateau": put(v) fails at site A when v >= 20, as a function of
+//     the input, and when v < 20 on odd executions only. Shrinking
+//     passes through steady inputs on its way to a flaky one.
 //   - "switch": every put fails at site A on the first execution and at
 //     site B on every later one, so a replay fails, but not as found.
+//   - "steady": put(v) fails at site A when v >= 50, as a function of
+//     the input, and when v < 50 on odd executions only. The input fails
+//     every time; a smaller one may fail only every other time.
 func flaky(kind string, bubble bool) Machine[*int] {
 	flakyExecs, flakySeen = 0, map[int]bool{}
 	put := func(t *T, _ *int, v int) {
@@ -49,6 +55,14 @@ func flaky(kind string, bubble bool) Machine[*int] {
 		case "alternate":
 			if flakyExecs%2 == 1 {
 				t.Fatalf("site A")
+			}
+		case "steady":
+			if v >= 50 || flakyExecs%2 == 1 {
+				t.Fatalf("site A: %d", v)
+			}
+		case "plateau":
+			if v >= 20 || flakyExecs%2 == 1 {
+				t.Fatalf("site A: %d", v)
 			}
 		case "switch":
 			if flakyExecs == 1 {
@@ -86,6 +100,8 @@ func TestShrinkConfirm(t *testing.T) {
 		{"first", wantUnshrunk},
 		{"seen", wantFails},
 		{"switch", wantUnshrunk},
+		{"steady", wantSteady},
+		{"plateau", wantSmallerSteady},
 		{"alternate", func(t *testing.T, _ Machine[*int], out []byte) {
 			if bytes.Equal(out, flakyInput) {
 				t.Errorf("did not shrink %x", out)
@@ -123,9 +139,33 @@ func wantFails(t *testing.T, m Machine[*int], out []byte) {
 	}
 }
 
+// wantSteady checks that out fails at site A on each of confirmReplays
+// replays, as flakyInput does under "steady".
+func wantSteady(t *testing.T, m Machine[*int], out []byte) {
+	t.Helper()
+	for i := range confirmReplays {
+		res := m.exec1(out, nil, nil)
+		if res.Failure == nil || !strings.HasPrefix(res.Failure.Message, "site A") {
+			t.Errorf("shrunk %x to %x (%s), which passed replay %d; want it to fail on every replay", flakyInput, out, render(res), i+1)
+			return
+		}
+	}
+}
+
+// wantSmallerSteady checks that out is smaller than flakyInput and fails
+// on every replay.
+func wantSmallerSteady(t *testing.T, m Machine[*int], out []byte) {
+	t.Helper()
+	if len(out) >= len(flakyInput) {
+		t.Errorf("shrunk %x to %x (%s); want a smaller input", flakyInput, out, render(m.exec1(out, nil, nil)))
+	}
+	wantSteady(t, m, out)
+}
+
 // TestShrinkConfirmReport checks, in a child process, what Run's report
 // of a nondeterministic failure logs and saves, with and without Bubble:
-// the original input, said not to be shrunk, and why.
+// the original input, said not to be shrunk, and why, or under "seen" a
+// smaller input kept on the way that fails on replay.
 func TestShrinkConfirmReport(t *testing.T) {
 	useShrinker(t, true) // see TestShrinkConfirm; the child inherits it
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
@@ -165,7 +205,7 @@ func TestShrinkConfirmReport(t *testing.T) {
 		for _, want := range []string{
 			fmt.Sprintf("SAVED bubble=%v first unshrunk=true", bubble),
 			fmt.Sprintf("SAVED bubble=%v switch unshrunk=true", bubble),
-			fmt.Sprintf("SAVED bubble=%v seen unshrunk=true fails=true", bubble),
+			fmt.Sprintf("SAVED bubble=%v seen unshrunk=false fails=true", bubble),
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("child output missing %q", want)
@@ -174,7 +214,8 @@ func TestShrinkConfirmReport(t *testing.T) {
 	}
 	wantAll(t, out,
 		"the failure did not reproduce in 4 replays",
-		"did not fail the same way in 4 replays",
+		"where the input failed in 4 of 4",
+		"kept the smaller input",
 		fmt.Sprintf("failing input, not shrunk, %d bytes: %x", len(flakyInput), flakyInput))
 	if t.Failed() {
 		t.Logf("child output:\n%s", out)

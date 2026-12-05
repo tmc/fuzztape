@@ -34,7 +34,7 @@ func TestBubbleFailfast(t *testing.T) {
 			if err == nil {
 				t.Fatalf("planted failure not found; output:\n%s", out)
 			}
-			if strings.Contains(out, "did not reproduce") || strings.Contains(out, "did not fail the same way") {
+			if strings.Contains(out, "did not reproduce") || strings.Contains(out, "reporting the input unshrunk") {
 				t.Errorf("shrink did not see the failure reproduce under -failfast; output:\n%s", out)
 			}
 			if !strings.Contains(out, "shrunk failing input") {

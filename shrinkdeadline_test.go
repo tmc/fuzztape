@@ -98,22 +98,20 @@ func TestShrinkReplaysDeadline(t *testing.T) {
 	wantAll(t, out, "planted", "saved failing input")
 }
 
-func TestShrinkDeadlineReserve(t *testing.T) {
+func TestShrinkDeadlineHalf(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	tests := []struct {
-		name    string
-		td      time.Duration // from now; 0 means no deadline
-		reserve time.Duration
-		want    time.Duration // from now
+		name string
+		td   time.Duration // from now; 0 means no deadline
+		want time.Duration // from now
 	}{
-		{"no deadline", 0, time.Hour, shrinkFor},
-		{"far deadline", time.Hour, time.Minute, shrinkFor},
-		{"half way", 4 * time.Second, time.Second, 2 * time.Second},
-		{"reserve", 4 * time.Second, 3 * time.Second, time.Second},
-		{"reserve past now", 4 * time.Second, 5 * time.Second, -time.Second},
+		{"no deadline", 0, shrinkFor},
+		{"far deadline", time.Hour, shrinkFor},
+		{"half way", 4 * time.Second, 2 * time.Second},
+		{"past", -4 * time.Second, -2 * time.Second},
 	}
 	for _, tt := range tests {
-		got := shrinkDeadline(now, now.Add(tt.td), tt.td != 0, tt.reserve)
+		got := shrinkDeadline(now, now.Add(tt.td), tt.td != 0)
 		if want := now.Add(tt.want); !got.Equal(want) {
 			t.Errorf("%s: shrinkDeadline = now%+v, want now%+v", tt.name, got.Sub(now), tt.want)
 		}
