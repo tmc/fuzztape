@@ -2,6 +2,7 @@ package fuzztape
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,13 @@ import (
 //
 // A tape running out partway through a later op is not an overrun: that
 // is how a sequence normally ends.
+//
+// Run stops early, failing with the same message, once the rejected or
+// overrun ratio has failed: when no run of the remaining cases could
+// bring it back under its limit, or when it is so far over the limit,
+// after at least MinCases and 20 cases, that a machine within the limit
+// would show it with probability under one in a million. A machine that
+// rejects every case stops after about 40 cases, not after all of them.
 //
 // Seed inputs replayed from testdata/fuzz are not counted; they are
 // chosen, not random. Nor are cases a -test.run pattern kept from
@@ -85,6 +93,11 @@ type health struct {
 
 	cases, overrun, rejectedCases, stuck int
 	filtered                             int // cases -test.run kept from running; not in cases
+
+	// stopped is the failure that ended the run early, if one did, after
+	// cases of the planned random cases (see stop).
+	stopped string
+	planned int
 }
 
 func newHealth[S any](ops []Op[S]) *health {
@@ -142,9 +155,7 @@ func (h *health) check(cfg Health) (failures, notes []string) {
 		return nil, notes
 	}
 	if limit := orDefault(cfg.MaxRejected, maxRejectedDefault); limit >= 0 && ratio(h.rejectedCases) > limit {
-		failures = append(failures, fmt.Sprintf(
-			"too many rejected cases: %d of %d (%.0f%%, limit %.0f%%) applied no op; %d had no op whose When held, the rest rejected every op they selected (Health.MaxRejected)",
-			h.rejectedCases, h.cases, 100*ratio(h.rejectedCases), 100*limit, h.stuck))
+		failures = append(failures, h.rejectedFailure(limit))
 	}
 	var sel, rej int
 	for i := range h.names {
@@ -157,9 +168,7 @@ func (h *health) check(cfg Health) (failures, notes []string) {
 			rej, sel, 100*float64(rej)/float64(sel), 100*limit))
 	}
 	if limit := orDefault(cfg.MaxOverrun, maxOverrunDefault); limit >= 0 && ratio(h.overrun) > limit {
-		failures = append(failures, fmt.Sprintf(
-			"too many overrun cases: %d of %d (%.0f%%, limit %.0f%%) ran out of input during Init or the first op; the ops draw more than a 16-511 byte input holds (Health.MaxOverrun)",
-			h.overrun, h.cases, 100*ratio(h.overrun), 100*limit))
+		failures = append(failures, h.overrunFailure(limit))
 	}
 	allowed := func(name string) bool {
 		for _, a := range cfg.AllowUnapplied {
@@ -193,6 +202,69 @@ func (h *health) check(cfg Health) (failures, notes []string) {
 	return failures, notes
 }
 
+func (h *health) rejectedFailure(limit float64) string {
+	return fmt.Sprintf(
+		"too many rejected cases: %d of %d (%.0f%%, limit %.0f%%) applied no op; %d had no op whose When held, the rest rejected every op they selected (Health.MaxRejected)",
+		h.rejectedCases, h.cases, 100*float64(h.rejectedCases)/float64(h.cases), 100*limit, h.stuck)
+}
+
+func (h *health) overrunFailure(limit float64) string {
+	return fmt.Sprintf(
+		"too many overrun cases: %d of %d (%.0f%%, limit %.0f%%) ran out of input during Init or the first op; the ops draw more than a 16-511 byte input holds (Health.MaxOverrun)",
+		h.overrun, h.cases, 100*float64(h.overrun)/float64(h.cases), 100*limit)
+}
+
+// stopFalseAlarm bounds the probability that stop ends a run early whose
+// cases are rejected, or overrun, at a true rate within the limit.
+const stopFalseAlarm = 1e-6
+
+// stop reports whether a run of iters random cases should end now, after
+// h.cases of them, because a case-ratio check has failed already. If so it
+// records the failure for report. A ratio has failed when either:
+//
+//   - its count exceeds the limit times iters, so no run of the remaining
+//     cases can bring it back under; or
+//   - its ratio so far exceeds the limit by enough that, were the cases
+//     independent with a true rate at or under the limit, the chance of
+//     seeing it at any point in the run is below stopFalseAlarm. By
+//     Hoeffding's inequality a ratio over n cases exceeds a true rate p by
+//     d with probability at most exp(-2nd²); the run stops when that is
+//     under stopFalseAlarm/iters, which bounds the union over every case.
+//     This is Hypothesis's early give-up on a test that filters too much,
+//     with a bound in place of its fixed counts.
+//
+// It waits for MinCases cases, and for at least 20 whatever MinCases
+// says: stopping earlier saves little and judges a ratio on a handful of
+// cases. The op-level check and the unapplied-op check never stop a run:
+// the number of op selections still to come is unknown, and an op may yet
+// apply in a later case.
+func (h *health) stop(cfg Health, iters int) bool {
+	floor := max(cfg.MinCases, minCasesDefault)
+	if h.cases < floor || h.cases >= iters {
+		return false
+	}
+	failed := func(bad int, limit float64) bool {
+		if limit < 0 {
+			return false
+		}
+		if float64(bad) > limit*float64(iters) {
+			return true
+		}
+		d := float64(bad)/float64(h.cases) - limit
+		return d > 0 && 2*float64(h.cases)*d*d > math.Log(float64(iters)/stopFalseAlarm)
+	}
+	if limit := orDefault(cfg.MaxRejected, maxRejectedDefault); failed(h.rejectedCases, limit) {
+		h.stopped = h.rejectedFailure(limit)
+	} else if limit := orDefault(cfg.MaxOverrun, maxOverrunDefault); failed(h.overrun, limit) {
+		h.stopped = h.overrunFailure(limit)
+	}
+	if h.stopped == "" {
+		return false
+	}
+	h.planned = iters
+	return true
+}
+
 // table renders the per-op counts for a failing run's log.
 func (h *health) table() string {
 	var b strings.Builder
@@ -209,6 +281,12 @@ func (h *health) report(t *testing.T, cfg Health) {
 	t.Logf("fuzztape: health: %s", h.summary())
 	if h.filtered > 0 {
 		t.Logf("fuzztape: health: %d cases not run (excluded by -test.run) and not counted", h.filtered)
+	}
+	if h.stopped != "" {
+		t.Logf("fuzztape: health: stopped early, after %d of %d cases", h.cases, h.planned)
+		t.Errorf("fuzztape: health: %s", h.stopped)
+		t.Logf("fuzztape: health: per-op counts:%s", h.table())
+		return
 	}
 	failures, notes := h.check(cfg)
 	for _, n := range notes {

@@ -135,6 +135,28 @@ func healthMachine(name string) (Machine[*hstate], int) {
 	case "unapplied-floor-quiet":
 		return Machine[*hstate]{Init: every(0, nil), Ops: []Op[*hstate]{plain,
 			{Name: "gated", When: func(*hstate) bool { return false }, Apply: func(*T, *hstate) {}}}}, 10
+	case "stop-limit":
+		// Every case rejected: past half of 40 the run cannot pass.
+		return Machine[*hstate]{Init: every(10, nil), Ops: []Op[*hstate]{inc}}, 40
+	case "stop-bound":
+		// Every case rejected, in a run long enough that the
+		// statistical bound fires well before half of it.
+		return Machine[*hstate]{Init: every(10, nil), Ops: []Op[*hstate]{inc}}, 1000
+	case "stop-overrun":
+		return Machine[*hstate]{Init: every(10, drain), Ops: []Op[*hstate]{plain}}, 100
+	case "stop-floor":
+		return Machine[*hstate]{Init: every(10, nil), Ops: []Op[*hstate]{inc},
+			Health: Health{MinCases: 60}}, 1000
+	case "stop-no-floor":
+		// MinCases -1 still waits for 20 cases before stopping early.
+		return Machine[*hstate]{Init: every(10, nil), Ops: []Op[*hstate]{inc},
+			Health: Health{MinCases: -1}}, 1000
+	case "stop-quiet":
+		// 40% rejected: under the limit, so the run goes the distance.
+		return Machine[*hstate]{Init: every(4, nil), Ops: []Op[*hstate]{inc}}, 1000
+	case "stop-off":
+		return Machine[*hstate]{Init: every(10, nil), Ops: []Op[*hstate]{inc},
+			Health: Health{MaxRejected: -1, MaxRejectedOps: -1, AllowUnapplied: []string{"*"}}}, 100
 	case "plain":
 		return Machine[*hstate]{Init: every(0, nil), Ops: []Op[*hstate]{plain}}, 20
 	case "unapplied-allowed":
@@ -200,6 +222,52 @@ func TestHealth(t *testing.T) {
 				t.Errorf("health failure shrank an input; output:\n%s", out)
 			}
 			wantAll(t, out, tt.wants...)
+		})
+	}
+}
+
+// TestHealthStopsEarly checks that a run whose case ratio has failed
+// stops before its last case and reports that check alone, and that a
+// run under its limits, or with the check disabled, runs every case.
+func TestHealthStopsEarly(t *testing.T) {
+	tests := []struct {
+		name  string
+		fail  bool
+		wants []string
+	}{
+		// 21 of 40 rejected: over half of 40 whatever the rest do.
+		{"stop-limit", true, []string{
+			"stopped early, after 21 of 40 cases",
+			"too many rejected cases: 21 of 21 (100%, limit 50%)"}},
+		// 2n(1-0.5)² > ln(1000/1e-6) first holds at n = 42.
+		{"stop-bound", true, []string{
+			"stopped early, after 42 of 1000 cases",
+			"too many rejected cases: 42 of 42 (100%, limit 50%)"}},
+		// 2n(1-0.2)² > ln(100/1e-6) holds from n = 15; the floor is 20.
+		{"stop-overrun", true, []string{
+			"stopped early, after 20 of 100 cases",
+			"too many overrun cases: 20 of 20 (100%, limit 20%)"}},
+		{"stop-floor", true, []string{"stopped early, after 60 of 1000 cases"}},
+		{"stop-no-floor", true, []string{"stopped early, after 42 of 1000 cases"}},
+		{"stop-quiet", false, []string{"health: 1000 cases: 600 valid, 400 rejected"}},
+		{"stop-off", false, []string{"health: 100 cases: 0 valid, 100 rejected"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := runChildEnv(t, "^TestHealth$", "FUZZTAPE_HEALTH="+tt.name)
+			if failed := err != nil; failed != tt.fail {
+				t.Fatalf("child failed = %v, want %v; output:\n%s", failed, tt.fail, out)
+			}
+			wantAll(t, out, tt.wants...)
+			if stopped := strings.Contains(out, "stopped early"); stopped != tt.fail {
+				t.Errorf("stopped early = %v, want %v; output:\n%s", stopped, tt.fail, out)
+			}
+			// The census and the stop line agree, and no check
+			// other than the one that stopped the run is reported.
+			if tt.fail && strings.Count(out, "fuzztape: health: too many")+strings.Count(out, "ops never applied") != 1 {
+				t.Errorf("want exactly one health failure; output:\n%s", out)
+			}
 		})
 	}
 }

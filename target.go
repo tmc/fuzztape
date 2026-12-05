@@ -136,18 +136,19 @@ func (s *search) String() string {
 }
 
 // hunt tries up to iters inputs from s with run, which reports the scores an
-// input produced and whether it passed. It returns the first failing input
-// and its case index, or nil and iters if none failed.
-func hunt(s *search, iters int, run func(i int, data []byte) (map[string]float64, bool)) ([]byte, int) {
+// input produced, whether it passed, and whether to try another. Only a
+// passing input's scores guide the search.
+func hunt(s *search, iters int, run func(i int, data []byte) (scores map[string]float64, ok, more bool)) {
 	for i := range iters {
 		data := s.next()
-		scores, ok := run(i, data)
-		if !ok {
-			return data, i
+		scores, ok, more := run(i, data)
+		if ok {
+			s.observe(data, scores)
 		}
-		s.observe(data, scores)
+		if !more {
+			return
+		}
 	}
-	return nil, iters
 }
 
 // mutate returns a copy of data with one to four byte-level edits. The

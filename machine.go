@@ -252,12 +252,13 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	t.Logf("fuzztape: seed %d (rerun with -fuzztape.seed=%d)", seed, seed)
 	s := newSearch(seed, iters)
 	h := newHealth(m.Ops)
-	data, _ := hunt(s, iters, func(i int, data []byte) (map[string]float64, bool) {
+	var data []byte
+	hunt(s, iters, func(i int, d []byte) (map[string]float64, bool, bool) {
 		var r Result
 		ran := false
 		ok := t.Run(fmt.Sprintf("case%04d", i), func(t *testing.T) {
 			ran = true
-			m.runTape(t, data, true, nil, &r, w, h, nil)
+			m.runTape(t, d, true, nil, &r, w, h, nil)
 		})
 		// A case -test.run filtered out never ran: it is not a case
 		// that applied no op, and counting it as one fails the health
@@ -267,7 +268,11 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 		} else {
 			h.filtered++
 		}
-		return r.targets, ok
+		if !ok {
+			data = d
+			return nil, false, false
+		}
+		return r.targets, true, !h.stop(m.Health, iters)
 	})
 	if len(s.labels) > 0 {
 		t.Logf("fuzztape: target max %s", s)
