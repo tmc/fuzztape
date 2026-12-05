@@ -98,7 +98,8 @@ func TestShrinkConfirm(t *testing.T) {
 			if want == nil || !strings.HasPrefix(want.Message, "site A") {
 				t.Fatalf("first execution of %x failed with %v; want site A", flakyInput, want)
 			}
-			tt.check(t, m, m.shrink(t, flakyInput, want, nil))
+			out, _ := m.shrink(t, flakyInput, want, nil)
+			tt.check(t, m, out)
 		})
 	}
 }

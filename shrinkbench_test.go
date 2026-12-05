@@ -56,7 +56,7 @@ func newBenchCase[S any](name, want string, m Machine[S], minimal, larger []byte
 		passing: passing,
 		larger:  larger,
 		exec:    func(data []byte) Result { return m.exec1(data, nil, nil) },
-		shrink:  func(t *testing.T, data []byte) []byte { return m.shrink(t, data, nil, nil) },
+		shrink:  func(t *testing.T, data []byte) []byte { out, _ := m.shrink(t, data, nil, nil); return out },
 		key: func(data []byte) shrinkKey {
 			log := new(choiceLog)
 			m.exec1(data, nil, log)
@@ -727,7 +727,7 @@ func TestChoiceShrinkBubble(t *testing.T) {
 				found++
 				for _, choices := range []bool{false, true} {
 					useShrinker(t, choices)
-					out := c.m.shrink(t, in, nil, nil)
+					out, _ := c.m.shrink(t, in, nil, nil)
 					res := run(c.m, out)
 					t.Logf("BUBBLE %s choices=%v same=%v minimal=%v bytes=%d drawn=%q",
 						c.name, choices, want.sameAs(res.Failure), render(res) == c.want, len(out), render(res))

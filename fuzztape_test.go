@@ -696,7 +696,7 @@ func TestMachineBubbleShrinksLeak(t *testing.T) {
 	// so 5 noops followed by leak is a 6-byte, 6-op failing input.
 	data := []byte{0, 0, 0, 0, 0, 2}
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
-		shrunk := leaker.shrink(t, data, nil, nil)
+		shrunk, _ := leaker.shrink(t, data, nil, nil)
 		ops := leaker.Trace(t, shrunk)
 		t.Logf("SHRUNK_LEN=%d SHRUNK_OPS=%d SHRUNK_DATA=%x", len(shrunk), len(ops), shrunk)
 		return

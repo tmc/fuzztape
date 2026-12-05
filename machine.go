@@ -310,22 +310,27 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 // reportFailure shrinks a failing input, which failed as found, logs the
 // result, and saves it as a seed for permanent replay.
 func (m Machine[S]) reportFailure(t *testing.T, data []byte, found *Failure, w *watchdog) {
-	out := m.shrink(t, data, found, w)
+	out, slowest := m.shrink(t, data, found, w)
 	if bytes.Equal(out, data) {
 		t.Logf("fuzztape: failing input, not shrunk, %d bytes: %x", len(data), data)
 	} else {
 		t.Logf("fuzztape: shrunk failing input to %d bytes: %x", len(out), out)
 	}
 	data = out
-	t.Log(m.draws(t, data))
-	if m.Name == "" {
+	// The seed is saved before draws executes the input once more, so a
+	// test killed at its deadline during that execution has it.
+	if m.Name != "" {
+		if path, err := writeCorpusFile(m.Name, data); err != nil {
+			t.Logf("fuzztape: save corpus file: %v", err)
+		} else {
+			t.Logf("fuzztape: saved failing input to %s", path)
+		}
+	}
+	if td, ok := t.Deadline(); !fits(time.Now(), td, ok, slowest) {
+		t.Logf("fuzztape: no time left before the test's deadline to report the draws")
 		return
 	}
-	if path, err := writeCorpusFile(m.Name, data); err != nil {
-		t.Logf("fuzztape: save corpus file: %v", err)
-	} else {
-		t.Logf("fuzztape: saved failing input to %s", path)
-	}
+	t.Log(m.draws(t, data))
 }
 
 // draws executes data once more with a choice log attached and renders
@@ -615,14 +620,33 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 // that fails deterministically pays one replay at each end.
 //
 // Shrinking stops at a deadline (see shrinkDeadline) and reports the
-// smallest failing input found by then.
-func (m Machine[S]) shrink(t *testing.T, data []byte, found *Failure, w *watchdog) []byte {
-	// replay runs d once, outside the shrink budget and deadline, and
-	// returns its failure.
-	replay := func(d []byte) *Failure { return m.execT(t, d, w, nil, nil).Failure }
+// smallest failing input found by then. The deadline leaves time, by the
+// slowest replay, for the replays after it and the draws report. A replay
+// that might not finish before t's deadline is not started, and shrink
+// returns data, so a slow machine is reported rather than killed by
+// go test's -timeout. shrink also returns the slowest replay's duration,
+// for the caller's own executions.
+func (m Machine[S]) shrink(t *testing.T, data []byte, found *Failure, w *watchdog) (out []byte, slowest time.Duration) {
+	td, hasTD := t.Deadline()
+	// replay runs d once, outside the shrink budget, and returns its
+	// failure. It reports false without running d if one more execution
+	// and the draws report might not finish before t's deadline.
+	replay := func(d []byte) (*Failure, bool) {
+		if !fits(time.Now(), td, hasTD, 2*slowest) {
+			return nil, false
+		}
+		start := time.Now()
+		f := m.execT(t, d, w, nil, nil).Failure
+		slowest = max(slowest, time.Since(start))
+		return f, true
+	}
 	want, seen := found, false
 	for i := 0; i < confirmReplays && !seen; i++ {
-		f := replay(data)
+		f, ok := replay(data)
+		if !ok {
+			t.Logf("fuzztape: no time left before the test's deadline to replay the failure; not shrinking")
+			return data, slowest
+		}
 		if want == nil {
 			want = f
 		}
@@ -630,19 +654,30 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, found *Failure, w *watchdo
 	}
 	if !seen {
 		t.Logf("fuzztape: the failure did not reproduce in %d replays (nondeterministic, or it fails only under Run); not shrinking", confirmReplays)
-		return data
+		return data, slowest
 	}
-	out := m.reduce(t, data, w, want)
+	out = m.reduce(t, data, w, want, (confirmReplays+1)*slowest)
 	if bytes.Equal(out, data) {
-		return data
+		return data, slowest
 	}
 	for range confirmReplays {
-		if want.sameAs(replay(out)) {
-			return out
+		f, ok := replay(out)
+		if !ok {
+			t.Logf("fuzztape: no time left before the test's deadline to confirm the shrunk input %x; reporting the input unshrunk", out)
+			return data, slowest
+		}
+		if want.sameAs(f) {
+			return out, slowest
 		}
 	}
 	t.Logf("fuzztape: the shrunk input %x did not fail the same way in %d replays (nondeterministic, or it fails only under Run); reporting the input unshrunk", out, confirmReplays)
-	return data
+	return data, slowest
+}
+
+// fits reports whether work taking need, started at now, ends before
+// deadline, or whether there is no deadline (has is false).
+func fits(now, deadline time.Time, has bool, need time.Duration) bool {
+	return !has || now.Add(need).Before(deadline)
 }
 
 // confirmReplays is how many times shrink replays an input to see it
@@ -652,15 +687,17 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, found *Failure, w *watchdo
 const confirmReplays = 4
 
 // reduce is shrink's search: it returns the smallest input it finds that
-// fails as want, starting from data.
-func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure) []byte {
+// fails as want, starting from data. It stops in time to leave reserve
+// before t's deadline.
+func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure, reserve time.Duration) []byte {
 	attempts := 0
 	// attempt runs d, recording its op offsets in splits and its choices
 	// in log for whichever is non-nil, and reports whether it keeps the
 	// failure (see execT).
 	runs := 0
 	start := time.Now()
-	deadline := shrinkDeadline(t, start)
+	td, hasTD := t.Deadline()
+	deadline := shrinkDeadline(start, td, hasTD, reserve)
 	stopped := false
 	defer func() {
 		if stopped {
@@ -724,14 +761,20 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 const shrinkFor = 5 * time.Minute
 
 // shrinkDeadline returns when a shrink starting at now must stop: after
-// shrinkFor, or at the halfway point to t's deadline if that is sooner,
-// leaving the other half to report and save the result.
-func shrinkDeadline(t *testing.T, now time.Time) time.Time {
+// shrinkFor, or at the halfway point to the test's deadline td if that is
+// sooner, leaving the other half to report and save the result, or
+// earlier still to leave reserve before td. has reports whether the test
+// has a deadline.
+func shrinkDeadline(now, td time.Time, has bool, reserve time.Duration) time.Time {
 	d := now.Add(shrinkFor)
-	if td, ok := t.Deadline(); ok {
-		if half := now.Add(td.Sub(now) / 2); half.Before(d) {
-			d = half
-		}
+	if !has {
+		return d
+	}
+	if half := now.Add(td.Sub(now) / 2); half.Before(d) {
+		d = half
+	}
+	if r := td.Add(-reserve); r.Before(d) {
+		d = r
 	}
 	return d
 }
