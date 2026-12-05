@@ -704,8 +704,8 @@ func bubbleCases() []struct {
 }
 
 // TestChoiceShrinkBubble shrinks seeded failing inputs of Bubble machines
-// with both shrinkers in a child process, where the failing subtests every
-// bubbled attempt reports cannot fail this test, and checks that the
+// with both shrinkers in a child process, where the failing subtests the
+// seeding runs report cannot fail this test, and checks that the
 // choice shrinker keeps each failure and reaches its known minimum.
 func TestChoiceShrinkBubble(t *testing.T) {
 	const seeds = 5

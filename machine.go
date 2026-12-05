@@ -333,18 +333,36 @@ func (m Machine[S]) reportFailure(t *testing.T, data []byte, w *watchdog) {
 // reproduces has already been reported, by the case that found it.
 func (m Machine[S]) draws(t *testing.T, data []byte) string {
 	log := &choiceLog{sites: []string{}}
-	var res Result
+	return drawReport(data, log, m.execT(t, data, nil, nil, log))
+}
+
+// execT executes data as exec1 does, reporting nothing to t, and under
+// Bubble inside a synctest bubble on t. A goroutine the input leaves
+// blocked panics out of synctest.Test; execT records that as the
+// failure runTape reports for it.
+//
+// It runs no subtest. Shrinking and the draws report execute an input
+// many times for a test that has already failed, and under -failfast
+// t.Run returns without running anything once a test has failed, which
+// would make every execution pass.
+func (m Machine[S]) execT(t *testing.T, data []byte, w *watchdog, splits *[]int, log *choiceLog) (r Result) {
+	defer w.tick()
 	if !m.Bubble {
-		res = m.exec1(data, nil, log)
-		return drawReport(data, log, res)
+		return m.exec1(data, splits, log)
 	}
-	t.Run("draws", func(t *testing.T) {
-		// A goroutine the input leaves blocked panics out of
-		// synctest.Test; the failure is reported already.
-		defer func() { recover() }()
-		synctest.Test(t, func(*testing.T) { res = m.exec1(data, nil, log) })
-	})
-	return drawReport(data, log, res)
+	defer func() {
+		if p := recover(); p != nil && r.Failure == nil {
+			r.Failure = &Failure{
+				Phase:   PhaseCleanup,
+				Op:      len(r.Records) - 1,
+				Message: fmt.Sprintf("fuzztape: %v", p),
+				format:  "fuzztape: bubble deadlock",
+				site:    "synctest.Test",
+			}
+		}
+	}()
+	synctest.Test(t, func(*testing.T) { r = m.exec1(data, splits, log) })
+	return r
 }
 
 // replaySeeds runs every seed input saved for the machine's Name and
@@ -573,8 +591,8 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 // It edits the choices the input decodes to (see choiceShrinker), and
 // then runs the byte passes of shrinkBytes as a fallback, keeping an
 // edit only if it is smaller in the choice order. Setting
-// FUZZTAPE_SHRINK=bytes runs the byte passes alone. Under Bubble,
-// attempts run as subtests of t (which is already failing).
+// FUZZTAPE_SHRINK=bytes runs the byte passes alone. Every execution
+// goes through execT, so under Bubble it runs in a bubble on t.
 //
 // "The same way" is the part that makes the result trustworthy. A
 // smaller input that fails for an unrelated reason is not a smaller
@@ -597,20 +615,12 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 // smallest failing input found by then.
 func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 	// replay runs d once, outside the shrink budget and deadline, and
-	// returns its failure. Under Bubble it runs as a subtest.
-	replay := func(name string, d []byte) *Failure {
-		if m.Bubble {
-			var r Result
-			t.Run(name, func(t *testing.T) { m.runTape(t, d, false, nil, &r, w, nil, nil) })
-			return r.Failure
-		}
-		defer w.tick()
-		return m.exec1(d, nil, nil).Failure
-	}
+	// returns its failure.
+	replay := func(d []byte) *Failure { return m.execT(t, d, w, nil, nil).Failure }
 	// The identity to preserve, read from the input as it arrived.
 	var want *Failure
 	for i := 0; i < confirmReplays && want == nil; i++ {
-		want = replay("shrink-origin", data)
+		want = replay(data)
 	}
 	if want == nil {
 		t.Logf("fuzztape: the failure did not reproduce in %d replays (nondeterministic, or it fails only under Run); not shrinking", confirmReplays)
@@ -621,7 +631,7 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 		return data
 	}
 	for range confirmReplays {
-		if want.sameAs(replay("shrink-confirm", out)) {
+		if want.sameAs(replay(out)) {
 			return out
 		}
 	}
@@ -639,17 +649,9 @@ const confirmReplays = 4
 // fails as want, starting from data.
 func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure) []byte {
 	attempts := 0
-	// The oracle is a Result, not a subtest result, for every machine
-	// that can run outside a test: shrinking asks "does this still
-	// fail" a few hundred times, and routing that through t.Run made
-	// every attempt a named subtest in the output of an already-failing
-	// test. A bubbled machine still needs one, because synctest.Test
-	// takes a testing.T and a bubble that never runs cannot fail its
-	// exit check.
-	//
 	// attempt runs d, recording its op offsets in splits and its choices
 	// in log for whichever is non-nil, and reports whether it keeps the
-	// failure. Under Bubble it runs as a subtest, like the original.
+	// failure (see execT).
 	runs := 0
 	start := time.Now()
 	deadline := shrinkDeadline(t, start)
@@ -665,15 +667,7 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 			return false
 		}
 		runs++
-		if m.Bubble {
-			var r Result
-			t.Run(fmt.Sprintf("shrink%03d", runs), func(t *testing.T) { m.runTape(t, d, false, splits, &r, w, nil, log) })
-			return want.sameAs(r.Failure)
-		}
-		// runTape ticks the watchdog for the paths that go through it;
-		// this one has to do it itself, or a long shrink looks stalled.
-		defer w.tick()
-		return want.sameAs(m.exec1(d, splits, log).Failure)
+		return want.sameAs(m.execT(t, d, w, splits, log).Failure)
 	}
 	splitsOf := func(d []byte) []int {
 		var splits []int
