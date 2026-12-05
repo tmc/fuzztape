@@ -214,5 +214,8 @@ func lengths(who string, max int) int {
 // The type parameter is named V rather than the conventional T because
 // this package has a type named [T].
 func Pick[V any](t interface{ IntN(n int) int }, opts []V) V {
+	if len(opts) == 0 {
+		panic("fuzztape: Pick called with no options")
+	}
 	return opts[t.IntN(len(opts))]
 }

@@ -21,6 +21,7 @@ type Op[S any] struct {
 	// Name labels the op in failure logs.
 	Name string
 	// Weight is the op's relative selection frequency; 0 means 1.
+	// A negative Weight is an error.
 	Weight int
 	// When reports whether the op is currently applicable;
 	// nil means always. Ops with a false When are not selected.
@@ -166,6 +167,12 @@ func (m Machine[S]) validate() error {
 		return errors.New("fuzztape: Machine has no Ops")
 	}
 	for i, op := range m.Ops {
+		if op.Weight < 0 {
+			if op.Name != "" {
+				return fmt.Errorf("fuzztape: Op %q has negative Weight %d", op.Name, op.Weight)
+			}
+			return fmt.Errorf("fuzztape: Op[%d] has negative Weight %d", i, op.Weight)
+		}
 		if op.Apply == nil {
 			if op.Name != "" {
 				return fmt.Errorf("fuzztape: Op %q has nil Apply", op.Name)
