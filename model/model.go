@@ -20,7 +20,11 @@
 // the shortest op sequence that produces it.
 package model
 
-import "github.com/tmc/fuzztape"
+import (
+	"strings"
+
+	"github.com/tmc/fuzztape"
+)
 
 // A Pair holds a system under test and the reference it is checked
 // against. It is the state type of a model-based machine.
@@ -64,6 +68,7 @@ func Op[S, M, A any, R comparable](name string, g fuzztape.Gen[A], sut func(t *f
 // equality is not ==: a slice, a struct holding a time, a value with a
 // tolerance.
 func OpFunc[S, M, A, R any](name string, g fuzztape.Gen[A], sut func(t *fuzztape.T, s S, v A) R, model func(t *fuzztape.T, m M, v A) R, equal func(got, want R) bool) fuzztape.Op[Pair[S, M]] {
+	format := "model: " + strings.ReplaceAll(name, "%", "%%") + "(%+v) = %+v, model says %+v"
 	return fuzztape.Op[Pair[S, M]]{
 		Name: name,
 		Apply: func(t *fuzztape.T, p Pair[S, M]) {
@@ -71,7 +76,7 @@ func OpFunc[S, M, A, R any](name string, g fuzztape.Gen[A], sut func(t *fuzztape
 			got := sut(t, p.SUT, v)
 			want := model(t, p.Model, v)
 			if !equal(got, want) {
-				t.Fatalf("model: %s(%+v) = %+v, model says %+v", name, v, got, want)
+				t.Fatalf(format, v, got, want)
 			}
 		},
 	}

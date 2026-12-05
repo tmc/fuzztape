@@ -226,3 +226,43 @@ func TestOpReject(t *testing.T) {
 		t.Error("model ran after sut rejected the op")
 	}
 }
+
+// TestOpDistinctFailures verifies that two buggy model ops report as
+// distinct failures under -fuzztape.failures=all rather than collapsing
+// onto the shared OpFunc callsite, including when an op name contains %.
+func TestOpDistinctFailures(t *testing.T) {
+	if os.Getenv("MODEL_SUBPROCESS") == "distinct" {
+		m := &fuzztape.Machine[model.Pair[struct{}, struct{}]]{
+			Init: model.Init(
+				func(*fuzztape.T) struct{} { return struct{}{} },
+				func(*fuzztape.T) struct{} { return struct{}{} },
+			),
+			Ops: []fuzztape.Op[model.Pair[struct{}, struct{}]]{
+				model.Op("alpha%s", fuzztape.IntRange(0, 1),
+					func(*fuzztape.T, struct{}, int) int { return 1 },
+					func(*fuzztape.T, struct{}, int) int { return 0 },
+				),
+				model.Op("beta", fuzztape.IntRange(0, 1),
+					func(*fuzztape.T, struct{}, int) int { return 2 },
+					func(*fuzztape.T, struct{}, int) int { return 0 },
+				),
+			},
+			MaxOps: 4,
+		}
+		m.Run(t, 64)
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOpDistinctFailures$", "-fuzztape.failures=all")
+	cmd.Env = append(os.Environ(), "MODEL_SUBPROCESS=distinct")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("subprocess unexpectedly passed:\n%s", out)
+	}
+	s := string(out)
+	if !strings.Contains(s, "model: alpha%s(") || !strings.Contains(s, "model: beta(") {
+		t.Fatalf("expected both distinct op failures in output:\n%s", s)
+	}
+	if !strings.Contains(s, "2 distinct failure(s)") {
+		t.Fatalf("the two ops' failures were not counted as distinct:\n%s", s)
+	}
+}
