@@ -212,3 +212,72 @@ func TestTargetBench(t *testing.T) {
 		}
 	}
 }
+
+func TestStepped(t *testing.T) {
+	wide := choice{kind: intNChoice, n: 9, bound: 1000, value: 500}
+	for _, tt := range []struct {
+		name string
+		c    choice
+		down bool
+		step uint64
+		want uint64
+		ok   bool
+	}{
+		{"up", wide, false, 4, 504, true},
+		{"down", wide, true, 4, 496, true},
+		{"clamped up", wide, false, 1 << 20, 999, true},
+		{"clamped down", wide, true, 1 << 20, 0, true},
+		{"at top", choice{kind: intNChoice, n: 9, bound: 1000, value: 999}, false, 1, 0, false},
+		{"at bottom", choice{kind: intNChoice, n: 1, bound: 1000}, true, 1, 0, false},
+		{"uint64 top", choice{kind: uint64Choice, n: 8, value: math.MaxUint64 - 1}, false, 8, math.MaxUint64, true},
+		{"narrow", choice{kind: intNChoice, n: 9, bound: 256, value: 5}, false, 1, 0, false},
+		{"byte", choice{kind: byteChoice, n: 1, value: 5}, false, 1, 0, false},
+		{"bool", choice{kind: boolChoice, n: 1}, false, 1, 0, false},
+		{"past end", choice{kind: intNChoice, n: 0, bound: 1000, over: true}, false, 1, 0, false},
+	} {
+		got, ok := stepped(tt.c, tt.down, tt.step)
+		if got != tt.want || ok != tt.ok {
+			t.Errorf("%s: stepped = %d, %v; want %d, %v", tt.name, got, ok, tt.want, tt.ok)
+		}
+	}
+}
+
+// TestClimbReachesValue checks, at fixed seeds, that steering finds the one
+// value in 2^30 a test scores closeness to, which byte mutation of the
+// best input does not reach in 5000 cases at any of 40 seeds.
+func TestClimbReachesValue(t *testing.T) {
+	const budget = 1000
+	m := secretValue(armOn)
+	for _, seed := range []int64{1, 2, 3} {
+		if n := casesToFailure(m, seed, budget); n == 0 {
+			t.Errorf("seed %d: secret not found in %d cases", seed, budget)
+		}
+	}
+}
+
+// TestClimbPassesFailures checks that a climb step whose input fails is
+// counted as a miss when Run keeps searching after a failure, rather
+// than proposed again for the rest of the run.
+func TestClimbPassesFailures(t *testing.T) {
+	m := secretValue(armOn)
+	s := newSearch(1, 2000)
+	var last []byte
+	repeats, steps := 0, 0
+	hunt(s, 2000, func(_ int, data []byte) (map[string]float64, *choiceLog, bool, bool) {
+		log := new(choiceLog)
+		r := m.exec1(data, nil, log)
+		if s.climbing != nil {
+			// Every climb step fails.
+			steps++
+			if bytes.Equal(data, last) {
+				repeats++
+			}
+			last = data
+			return nil, log, false, true
+		}
+		return r.targets, log, r.Failure == nil, true
+	})
+	if steps == 0 || repeats > steps/2 {
+		t.Fatalf("%d of %d failing climb steps repeated the step before; want few", repeats, steps)
+	}
+}

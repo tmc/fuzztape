@@ -41,11 +41,11 @@ func TestSearchKeepsSeedStream(t *testing.T) {
 // TestSearchDeterministic checks that a seed names the same inputs, span
 // mutants and steered mutants included, on every run.
 func TestSearchDeterministic(t *testing.T) {
-	m := queueBug(1000).machine(armOn)
+	m := secretValue(armOn)
 	inputs := func() [][]byte {
 		var out [][]byte
-		s := newSearch(9, 300)
-		for range 300 {
+		s := newSearch(9, 600)
+		for range 600 {
 			d := s.next()
 			out = append(out, d)
 			log := new(choiceLog)

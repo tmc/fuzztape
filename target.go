@@ -27,8 +27,9 @@ import (
 // logged when it improves.
 //
 // This is Hypothesis's targeted property-based testing (hypothesis.target,
-// after Löscher and Sagonas, "Targeted property-based testing", ISSTA 2017),
-// reduced to a hill climb over input bytes.
+// after Löscher and Sagonas, "Targeted property-based testing", ISSTA 2017):
+// a hill climb that steps the integers an input decodes to, by powers of
+// two, mixed with edits to its bytes.
 //
 // Like [T.Errorf], Target may be called from any goroutine.
 func (t *T) Target(score float64, label string) {
@@ -70,7 +71,10 @@ const maxMutant = 4096
 // Once some input reports a [T.Target] score, and after the first quarter
 // of the budget, three inputs in four are mutants of the best input for
 // one label, the labels taken in turn; the fourth is generated as above,
-// which keeps exploring and can displace a best input on its own.
+// which keeps exploring and can displace a best input on its own. Half
+// the guided inputs step one wide integer choice of the input a climb
+// has reached (see climb), and the rest, and all of them once the climb
+// has nowhere to go, are byte mutants of the best input (see mutate).
 //
 // Mutation draws from mut, a stream separate from cases, so neither
 // splicing nor guidance shifts the random inputs.
@@ -88,6 +92,11 @@ type search struct {
 	splice  scored
 	splices int
 	random  bool // whether the last input returned was a random one
+
+	// climbs holds the choice-stepping climb on each label's best
+	// input, and climbing the climb the last input returned stepped.
+	climbs   map[string]*climb
+	climbing *climb
 }
 
 type scored struct {
@@ -98,10 +107,11 @@ type scored struct {
 
 func newSearch(seed int64, iters int) *search {
 	return &search{
-		cases: rand.New(rand.NewSource(seed)),
-		mut:   rand.New(rand.NewSource(seed ^ 0x5eed7a26e7)),
-		iters: iters,
-		best:  make(map[string]scored),
+		cases:  rand.New(rand.NewSource(seed)),
+		mut:    rand.New(rand.NewSource(seed ^ 0x5eed7a26e7)),
+		iters:  iters,
+		best:   make(map[string]scored),
+		climbs: make(map[string]*climb),
 	}
 }
 
@@ -110,9 +120,15 @@ func (s *search) next() []byte {
 	i := s.n
 	s.n++
 	s.random = false
+	s.climbing = nil
 	if len(s.labels) > 0 && i >= s.iters/4 && s.mut.Intn(4) != 0 {
 		label := s.labels[s.turn%len(s.labels)]
 		s.turn++
+		if s.mut.Intn(2) == 0 {
+			if d, ok := s.step(label); ok {
+				return d
+			}
+		}
 		return mutate(s.mut, s.best[label].data)
 	}
 	for s.splices > 0 {
@@ -137,6 +153,7 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 		s.splice = scored{data: data, log: log}
 		s.splices = spliceRounds
 	}
+	c := s.climbing
 	for label, v := range scores {
 		b, ok := s.best[label]
 		if !ok {
@@ -146,7 +163,147 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 		if !ok || v >= b.score {
 			s.best[label] = scored{data: data, log: log, score: v}
 		}
+		switch {
+		case c != nil && c.label == label:
+			c.observe(data, log, v)
+			c = nil
+		case ok && v > b.score:
+			// A better input from elsewhere starts a new climb.
+			delete(s.climbs, label)
+		}
 	}
+	if c != nil {
+		c.observe(nil, nil, math.Inf(-1))
+	}
+}
+
+// A climb hill-climbs an input for one label by stepping its integer
+// choices one at a time, from the last to the first: each is moved by 1,
+// 2, 4, and so on while the score improves, and the direction turns
+// whenever a step of 1 misses, until steps of 1 miss both ways. A pass
+// over the choices that improved anything is followed by another. An
+// improvement becomes the input climbed from, and, through observe, the
+// label's best. Stepping a decoded value and re-encoding it reaches
+// values that byte edits, which break the tape's variable-length
+// encodings, rarely do.
+//
+// A climb keeps its own input rather than following the label's best,
+// which other inputs replace on a tie: an input with other choices at
+// other offsets, where the climb's place means nothing.
+//
+// This is Hypothesis's and Hegel's target optimizer (libhegel
+// targeting.rs, hill_climb), with the exponential probe restarted from 1
+// after each miss in place of a binary search.
+type climb struct {
+	label  string
+	cur    scored // the input climbed from
+	i      int    // index in cur of the choice being stepped
+	down   bool   // stepping down rather than up
+	step   uint64 // size of the next step
+	misses int    // consecutive misses of a step of 1 at choice i
+	gained bool   // whether this pass over the choices improved the score
+}
+
+// step returns the input label's climb tries next, or false if the climb
+// has stepped every choice without gain. A climb starts from the label's
+// best input, and starts again when observe sees a better one.
+func (s *search) step(label string) ([]byte, bool) {
+	c := s.climbs[label]
+	if c == nil {
+		b := s.best[label]
+		if b.log == nil {
+			return nil, false
+		}
+		c = &climb{label: label, cur: b, i: len(b.log.choices) - 1, step: 1}
+		s.climbs[label] = c
+	}
+	if c.i < 0 && c.gained {
+		c.i, c.gained = len(c.cur.log.choices)-1, false
+	}
+	for ; c.i >= 0; c.next() {
+		ch := c.cur.log.choices[c.i]
+		for range 2 {
+			v, ok := stepped(ch, c.down, c.step)
+			if !ok {
+				c.miss()
+				continue
+			}
+			enc, ok := encodeChoice(ch, v)
+			if !ok {
+				break
+			}
+			s.climbing = c
+			d := slices.Concat(c.cur.data[:ch.off], enc, c.cur.data[ch.off+ch.n:])
+			if len(d) > maxMutant {
+				d = d[:maxMutant]
+			}
+			return d, true
+		}
+	}
+	return nil, false
+}
+
+// observe records the score the input stepped last reported. If it
+// improved, the input becomes the one climbed from and the next step in
+// the same direction is twice as large; if not, the climb starts again
+// from a step of 1, or turns when a step of 1 missed.
+func (c *climb) observe(data []byte, log *choiceLog, score float64) {
+	switch {
+	case score > c.cur.score:
+		c.cur = scored{data: data, log: log, score: score}
+		c.i = min(c.i, len(log.choices)-1)
+		c.step = min(2*c.step, 1<<62)
+		c.misses, c.gained = 0, true
+	case c.step > 1:
+		c.step = 1
+	default:
+		c.miss()
+		if c.misses >= 2 {
+			c.next()
+		}
+	}
+}
+
+// miss records that a step of 1 missed, and turns the climb around.
+func (c *climb) miss() {
+	c.step = 1
+	c.misses++
+	c.down = !c.down
+}
+
+// next moves the climb to the choice before the one it is stepping.
+func (c *climb) next() {
+	c.i--
+	c.step, c.down, c.misses = 1, false, 0
+}
+
+// stepped returns the value of choice c moved up or down by step, held
+// within the values c's kind and bound allow, or false if c cannot move
+// that way: it is at its limit, has no bytes in the input to rewrite, or
+// is not a wide integer. An IntN of 256 values or fewer, an op selector
+// or a small range, is left to byte mutation, which sets it to any value
+// in a single edit: stepping one by powers of two would only spend the
+// guided cases that let byte mutation grow an input.
+func stepped(c choice, down bool, step uint64) (uint64, bool) {
+	if c.n == 0 || c.over {
+		return 0, false
+	}
+	var hi uint64
+	switch {
+	case c.kind == intNChoice && c.bound > 256:
+		hi = c.bound - 1
+	case c.kind == uint64Choice:
+		hi = math.MaxUint64
+	default:
+		return 0, false
+	}
+	switch {
+	case down && c.value > 0:
+		return c.value - min(step, c.value), true
+	case !down && c.value < hi:
+		return c.value + min(step, hi-c.value), true
+	}
+	return 0, false
 }
 
 // String reports the best score per label, in label order.
@@ -170,6 +327,10 @@ func hunt(s *search, iters int, run func(i int, data []byte) (scores map[string]
 		scores, log, ok, more := run(i, data)
 		if ok {
 			s.observe(data, log, scores)
+		} else if c := s.climbing; c != nil {
+			// A failing step is a miss: proposing it again
+			// would fail again, for the rest of the run.
+			c.observe(nil, nil, math.Inf(-1))
 		}
 		if !more {
 			return
