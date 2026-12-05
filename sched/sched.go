@@ -33,12 +33,18 @@
 // To check all interleavings of a fixed workload, use [Explore].
 // Explore supplies its own synctest bubble. A tape-driven Scheduler
 // requires Machine.Bubble.
+//
+// While a [runtime/trace] is being recorded, each release runs in a
+// trace region named "sched.release/" followed by the label of the
+// segment it starts: the worker's name, or the op passed to
+// [Scheduler.YieldAt]. Regions are not recorded when tracing is off.
 package sched
 
 import (
 	"context"
 	"fmt"
 	"runtime/pprof"
+	"runtime/trace"
 	"slices"
 	"strings"
 	"sync"
@@ -231,6 +237,15 @@ func (s *Scheduler) release(i int) {
 	s.order = append(s.order, p.name)
 	s.mu.Unlock()
 
+	if trace.IsEnabled() {
+		trace.WithRegion(context.Background(), "sched.release/"+p.op, func() { s.resume(p) })
+		return
+	}
+	s.resume(p)
+}
+
+// resume lets p run to its next scheduling point.
+func (s *Scheduler) resume(p parked) {
 	close(p.ch)
 	synctest.Wait()
 }

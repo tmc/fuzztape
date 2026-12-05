@@ -1,7 +1,9 @@
 package sched_test
 
 import (
+	"bytes"
 	"os"
+	"runtime/trace"
 	"strings"
 	"testing"
 
@@ -56,4 +58,27 @@ func TestExploreRunawayYieldChild(t *testing.T) {
 		})
 		return nil
 	})
+}
+
+// TestTraceRegions checks that each release is a trace region named
+// for the segment it starts.
+func TestTraceRegions(t *testing.T) {
+	var buf bytes.Buffer
+	if err := trace.Start(&buf); err != nil {
+		t.Skipf("tracing unavailable: %v", err)
+	}
+	n := sched.Explore(t, nil, func(t *testing.T, s *sched.Scheduler) func() {
+		s.Go("alpha", func() {})
+		s.Go("bravo", func() { s.YieldAt("bravo-write") })
+		return nil
+	})
+	trace.Stop()
+	if n != 3 {
+		t.Errorf("Explore = %d schedules, want 3", n)
+	}
+	for _, label := range []string{"sched.release/alpha", "sched.release/bravo", "sched.release/bravo-write"} {
+		if !bytes.Contains(buf.Bytes(), []byte(label)) {
+			t.Errorf("trace has no region %q", label)
+		}
+	}
 }
