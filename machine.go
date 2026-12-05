@@ -164,11 +164,6 @@ type Machine[S any] struct {
 	// pass, which fail a machine that passes by testing almost nothing.
 	// The zero value enables them all; see [Health].
 	Health Health
-
-	// choiceShrink selects the choice-level shrinker (see
-	// choiceShrinker) for a machine without Bubble, as setting
-	// FUZZTAPE_SHRINK=choice does for every machine. It is a spike switch.
-	choiceShrink bool
 }
 
 // validate checks that m's configuration is well-formed before executing
@@ -540,12 +535,12 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 	m.exec(&T{Tape: tape, report: e}, e, splits)
 }
 
-// shrink reduces a failing input while it keeps failing the same way:
-// by truncation, then by deleting the bytes of whole middle ops, then
-// by bisecting individual bytes toward zero. Because reads past the end
-// of the input and zero bytes both decode to the simplest choice,
-// byte-level edits shrink the decoded op sequence and its values.
-// Attempts run as subtests of t (which is already failing).
+// shrink reduces a failing input while it keeps failing the same way.
+// It edits the choices the input decodes to (see choiceShrinker), and
+// then runs the byte passes of shrinkBytes as a fallback, keeping an
+// edit only if it is smaller in the choice order. Setting
+// FUZZTAPE_SHRINK=bytes runs the byte passes alone. Under Bubble,
+// attempts run as subtests of t (which is already failing).
 //
 // "The same way" is the part that makes the result trustworthy. A
 // smaller input that fails for an unrelated reason is not a smaller
@@ -562,10 +557,6 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 //
 // Shrinking stops at a deadline (see shrinkDeadline) and reports the
 // smallest failing input found by then.
-//
-// With FUZZTAPE_SHRINK=choice, or choiceShrink set, a machine is shrunk
-// by choiceShrinker first, which edits decoded choices
-// rather than bytes, and then by the byte passes under its ordering.
 func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 	attempts := 0
 	// The identity to preserve, read from the input as it arrived.
@@ -644,7 +635,7 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 		}
 		return d
 	}
-	if m.choiceShrink || os.Getenv(shrinkChoiceEnv) == "choice" {
+	if os.Getenv(shrinkEnv) != "bytes" {
 		run := func(d []byte) (*choiceLog, bool) {
 			log := new(choiceLog)
 			return log, attempt(d, nil, log)

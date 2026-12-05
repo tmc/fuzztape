@@ -6,10 +6,21 @@ import (
 )
 
 // TestShrinkDropsUnreadTail checks that a shrunk input ends at the last
-// byte its sequence read. Deleting a middle op's bytes can move the
-// failure earlier without shortening the input, which used to leave
-// bytes behind that no choice read.
+// byte its sequence read, under both shrinkers. Deleting a middle op's
+// bytes can move the failure earlier without shortening the input, which
+// used to leave bytes behind that no choice read. The choice shrinker
+// leaves no such tail on the canary machine, so only the bytes run pins
+// the trim.
 func TestShrinkDropsUnreadTail(t *testing.T) {
+	for _, shrinker := range []string{"choice", "bytes"} {
+		t.Run(shrinker, func(t *testing.T) {
+			t.Setenv(shrinkEnv, shrinker)
+			checkShrinkDropsUnreadTail(t)
+		})
+	}
+}
+
+func checkShrinkDropsUnreadTail(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	shrunk := 0
 	for shrunk < 20 {

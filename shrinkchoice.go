@@ -6,9 +6,10 @@ import (
 	"slices"
 )
 
-// shrinkChoiceEnv opts a test binary into the choice-level shrinker: set
-// FUZZTAPE_SHRINK=choice. It is a spike switch, not an API.
-const shrinkChoiceEnv = "FUZZTAPE_SHRINK"
+// shrinkEnv names the environment variable that, set to "bytes", makes a
+// test binary shrink with the byte passes alone, as it did before the
+// choice shrinker became the default.
+const shrinkEnv = "FUZZTAPE_SHRINK"
 
 // choiceBudget bounds the attempts the choice passes make before the byte
 // passes run as a fallback.

@@ -36,7 +36,7 @@ type benchCase struct {
 	larger []byte
 
 	exec   func(data []byte) Result
-	shrink func(t *testing.T, data []byte, choices bool) []byte
+	shrink func(t *testing.T, data []byte) []byte
 	// key returns the shrink order key of data's decoding.
 	key func(data []byte) shrinkKey
 	// execs returns the number of executions since the last call, by
@@ -56,17 +56,23 @@ func newBenchCase[S any](name, want string, m Machine[S], minimal, larger []byte
 		passing: passing,
 		larger:  larger,
 		exec:    func(data []byte) Result { return m.exec1(data, nil, nil) },
-		shrink: func(t *testing.T, data []byte, choices bool) []byte {
-			m := m
-			m.choiceShrink = choices
-			return m.shrink(t, data, nil)
-		},
+		shrink:  func(t *testing.T, data []byte) []byte { return m.shrink(t, data, nil) },
 		key: func(data []byte) shrinkKey {
 			log := new(choiceLog)
 			m.exec1(data, nil, log)
 			return keyOf(log, data)
 		},
 		execs: func() int { c := n; n = 0; return c },
+	}
+}
+
+// useShrinker makes shrink use the default shrinker for the rest of t, or
+// with choices false the byte passes alone.
+func useShrinker(t *testing.T, choices bool) {
+	if choices {
+		t.Setenv(shrinkEnv, "")
+	} else {
+		t.Setenv(shrinkEnv, "bytes")
 	}
 }
 
@@ -436,12 +442,13 @@ type shrinkRun struct {
 // shrinker or the byte-level one, checking that each result still fails
 // the same way as the input it came from.
 func runShrinks(t *testing.T, c benchCase, choices bool) []shrinkRun {
+	useShrinker(t, choices)
 	var runs []shrinkRun
 	for _, in := range failingInputs(t, c, benchSeeds) {
 		want := c.exec(in).Failure
 		c.execs()
 		start := time.Now()
-		out := c.shrink(t, in, choices)
+		out := c.shrink(t, in)
 		elapsed := time.Since(start)
 		attempts := c.execs()
 		res := c.exec(out)
@@ -534,6 +541,32 @@ func TestChoiceShrinkMinimum(t *testing.T) {
 	}
 }
 
+// TestShrinkEnv checks that the choice shrinker is the default and that
+// FUZZTAPE_SHRINK=bytes selects the byte passes alone, which on the
+// int>=1000 case stop short of push(1000): the IntN encoding of 2^20 is
+// shorter in bytes, so the byte passes prefer it.
+func TestShrinkEnv(t *testing.T) {
+	c := benchCases()[0]
+	if c.name != "int>=1000" {
+		t.Fatalf("first bench case is %s, want int>=1000", c.name)
+	}
+	in := failingInputs(t, c, 1)[0]
+	for _, tt := range []struct {
+		env     string
+		minimal bool
+	}{
+		{"", true},
+		{"choice", true},
+		{"bytes", false},
+	} {
+		t.Setenv(shrinkEnv, tt.env)
+		got := render(c.exec(c.shrink(t, in)))
+		if (got == c.want) != tt.minimal {
+			t.Errorf("FUZZTAPE_SHRINK=%q: shrunk to %s; want minimum %s: %v", tt.env, got, c.want, tt.minimal)
+		}
+	}
+}
+
 func TestShrinkKeyLess(t *testing.T) {
 	key := func(data string, values ...uint64) shrinkKey { return shrinkKey{values: values, data: []byte(data)} }
 	tests := []struct {
@@ -607,12 +640,13 @@ func TestShrinkIdentity(t *testing.T) {
 		}
 	}
 	for _, choices := range []bool{false, true} {
+		useShrinker(t, choices)
 		reached, attempts := 0, 0
 		start := time.Now()
 		for _, in := range ins {
 			want := c.exec(in).Failure
 			c.execs()
-			out := c.shrink(t, in, choices)
+			out := c.shrink(t, in)
 			attempts += c.execs()
 			res := c.exec(out)
 			if !want.sameAs(res.Failure) {
@@ -692,9 +726,8 @@ func TestChoiceShrinkBubble(t *testing.T) {
 				}
 				found++
 				for _, choices := range []bool{false, true} {
-					m := c.m
-					m.choiceShrink = choices
-					out := m.shrink(t, in, nil)
+					useShrinker(t, choices)
+					out := c.m.shrink(t, in, nil)
 					res := run(c.m, out)
 					t.Logf("BUBBLE %s choices=%v same=%v minimal=%v bytes=%d drawn=%q",
 						c.name, choices, want.sameAs(res.Failure), render(res) == c.want, len(out), render(res))
