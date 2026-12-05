@@ -827,7 +827,7 @@ func TestMachineRunValidatesEagerly(t *testing.T) {
 			if !strings.Contains(s, tc.want) {
 				t.Errorf("output missing %q:\n%s", tc.want, s)
 			}
-			for _, unwanted := range []string{"shrunk failing input", "saved failing input"} {
+			for _, unwanted := range []string{"shrunk failing input", "failing input, not shrunk", "saved failing input"} {
 				if strings.Contains(s, unwanted) {
 					t.Errorf("misconfigured Run triggered %q:\n%s", unwanted, s)
 				}

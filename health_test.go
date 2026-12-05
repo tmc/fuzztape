@@ -196,7 +196,7 @@ func TestHealth(t *testing.T) {
 			}
 			// A health failure is a verdict on the run, not on an input:
 			// there is nothing to shrink or save.
-			if strings.Contains(out, "shrunk failing input") {
+			if strings.Contains(out, "shrunk failing input") || strings.Contains(out, "failing input, not shrunk") {
 				t.Errorf("health failure shrank an input; output:\n%s", out)
 			}
 			wantAll(t, out, tt.wants...)

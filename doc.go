@@ -74,6 +74,14 @@ cases applied no op, where most inputs ran out before the first op
 decoded, or where some op never applied at all. [Machine.Health] sets
 the thresholds and opts out of each check.
 
+When a case fails, [Machine.Run] replays it to confirm that it fails,
+shrinks it by editing the choices it decoded to (op selections,
+integers, lengths, bytes), and saves the smallest input that still fails
+the same way. An input that does not fail again is saved unshrunk.
+Setting FUZZTAPE_SHRINK=bytes in the environment shrinks with the
+byte-level passes alone, an escape hatch for a machine the choice
+shrinker handles badly.
+
 Setting [Machine.Bubble] runs each case inside a [testing/synctest]
 bubble: time is virtual, and the bubble's exit check turns every case
 into a goroutine-leak check.

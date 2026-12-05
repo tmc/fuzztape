@@ -1,6 +1,7 @@
 package fuzztape
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -281,8 +282,13 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 // reportFailure shrinks a failing input, logs the result, and saves it
 // as a seed for permanent replay.
 func (m Machine[S]) reportFailure(t *testing.T, data []byte, w *watchdog) {
-	data = m.shrink(t, data, w)
-	t.Logf("fuzztape: shrunk failing input to %d bytes: %x", len(data), data)
+	out := m.shrink(t, data, w)
+	if bytes.Equal(out, data) {
+		t.Logf("fuzztape: failing input, not shrunk, %d bytes: %x", len(data), data)
+	} else {
+		t.Logf("fuzztape: shrunk failing input to %d bytes: %x", len(out), out)
+	}
+	data = out
 	t.Log(m.draws(t, data))
 	if m.Name == "" {
 		return
@@ -551,23 +557,60 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 // failure's identity (see Failure.sameAs), which is more than Go's own
 // minimizer requires of a crasher.
 //
-// If the original failure has no identity to preserve — the machine
-// failed in a way that recorded none — shrinking falls back to
-// accepting any failure, which is the previous behavior.
+// The identity comes from replaying data, up to confirmReplays times.
+// If no replay fails, the failure is nondeterministic or appears only
+// under Run, and shrinking would chase whatever failure the next attempt
+// happens to hit; shrink logs that and returns data unshrunk. The result is
+// replayed the same way, and if it never fails as data did, shrink
+// returns data rather than a seed that was not seen to fail. A machine
+// that fails deterministically pays one replay at each end.
 //
 // Shrinking stops at a deadline (see shrinkDeadline) and reports the
 // smallest failing input found by then.
 func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
-	attempts := 0
+	// replay runs d once, outside the shrink budget and deadline, and
+	// returns its failure. Under Bubble it runs as a subtest.
+	replay := func(name string, d []byte) *Failure {
+		if m.Bubble {
+			var r Result
+			t.Run(name, func(t *testing.T) { m.runTape(t, d, false, nil, &r, w, nil, nil) })
+			return r.Failure
+		}
+		defer w.tick()
+		return m.exec1(d, nil, nil).Failure
+	}
 	// The identity to preserve, read from the input as it arrived.
 	var want *Failure
-	if m.Bubble {
-		var r Result
-		t.Run("shrink-origin", func(t *testing.T) { m.runTape(t, data, false, nil, &r, w, nil, nil) })
-		want = r.Failure
-	} else {
-		want = m.exec1(data, nil, nil).Failure
+	for i := 0; i < confirmReplays && want == nil; i++ {
+		want = replay("shrink-origin", data)
 	}
+	if want == nil {
+		t.Logf("fuzztape: the failure did not reproduce in %d replays (nondeterministic, or it fails only under Run); not shrinking", confirmReplays)
+		return data
+	}
+	out := m.reduce(t, data, w, want)
+	if bytes.Equal(out, data) {
+		return data
+	}
+	for range confirmReplays {
+		if want.sameAs(replay("shrink-confirm", out)) {
+			return out
+		}
+	}
+	t.Logf("fuzztape: the shrunk input %x did not fail the same way in %d replays (nondeterministic, or it fails only under Run); reporting the input unshrunk", out, confirmReplays)
+	return data
+}
+
+// confirmReplays is how many times shrink replays an input to see it
+// fail, before and after shrinking it. Hegel makes as many replays of a
+// failure before shrinking it (FIRST_CHECK_REPLAYS in libhegel's
+// test_runner.rs).
+const confirmReplays = 4
+
+// reduce is shrink's search: it returns the smallest input it finds that
+// fails as want, starting from data.
+func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure) []byte {
+	attempts := 0
 	// The oracle is a Result, not a subtest result, for every machine
 	// that can run outside a test: shrinking asks "does this still
 	// fail" a few hundred times, and routing that through t.Run made
@@ -575,18 +618,7 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 	// test. A bubbled machine still needs one, because synctest.Test
 	// takes a testing.T and a bubble that never runs cannot fail its
 	// exit check.
-	// keeps reports whether got is the failure shrinking set out to
-	// preserve. With no identity to compare against, any failure will
-	// do; that is the old behavior, and it is still better than none.
-	keeps := func(got *Failure) bool {
-		if got == nil {
-			return false
-		}
-		if want == nil {
-			return true
-		}
-		return want.sameAs(got)
-	}
+	//
 	// attempt runs d, recording its op offsets in splits and its choices
 	// in log for whichever is non-nil, and reports whether it keeps the
 	// failure. Under Bubble it runs as a subtest, like the original.
@@ -608,12 +640,12 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
 		if m.Bubble {
 			var r Result
 			t.Run(fmt.Sprintf("shrink%03d", runs), func(t *testing.T) { m.runTape(t, d, false, splits, &r, w, nil, log) })
-			return keeps(r.Failure)
+			return want.sameAs(r.Failure)
 		}
 		// runTape ticks the watchdog for the paths that go through it;
 		// this one has to do it itself, or a long shrink looks stalled.
 		defer w.tick()
-		return keeps(m.exec1(d, splits, log).Failure)
+		return want.sameAs(m.exec1(d, splits, log).Failure)
 	}
 	splitsOf := func(d []byte) []int {
 		var splits []int
