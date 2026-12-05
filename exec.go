@@ -416,13 +416,17 @@ func (e *execution[S]) applied() []string {
 	defer e.mu.Unlock()
 	out := make([]string, 0, len(e.result.Records)+1)
 	for _, r := range e.result.Records {
+		name := r.Name
+		if r.Args != "" {
+			name += "(" + r.Args + ")"
+		}
 		switch {
 		case r.Outcome == Rejected:
-			out = append(out, r.Name+" (rejected: "+r.Reason+")")
+			out = append(out, name+" (rejected: "+r.Reason+")")
 		case r.Reason != "":
-			out = append(out, r.Name+" ("+r.Reason+")")
+			out = append(out, name+" ("+r.Reason+")")
 		default:
-			out = append(out, r.Name)
+			out = append(out, name)
 		}
 	}
 	if e.note != "" {

@@ -292,6 +292,9 @@ func drawReport(data []byte, log *choiceLog, res Result) string {
 				fmt.Fprintf(&b, "\n\top %d %s", op, s.label)
 				if op < len(res.Records) {
 					r := res.Records[op]
+					if r.Args != "" {
+						fmt.Fprintf(&b, "(%s)", r.Args)
+					}
 					switch r.Outcome {
 					case Rejected:
 						fmt.Fprintf(&b, " (rejected: %s)", r.Reason)

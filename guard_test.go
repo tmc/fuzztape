@@ -1,6 +1,7 @@
 package fuzztape
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -30,5 +31,27 @@ func TestValidateNegativeWeight(t *testing.T) {
 		if err := m.validate(); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("validate() = %v, want %q", err, tt.want)
 		}
+	}
+}
+
+// TestRecordedOpArgsInAppliedAndDrawReport checks that the op sequence
+// a failing input logs, and its draws report, show what a recorded op
+// was called with.
+func TestRecordedOpArgsInAppliedAndDrawReport(t *testing.T) {
+	m := Machine[*int]{
+		Init:   func(*T) *int { return new(int) },
+		MaxOps: 2,
+		Ops: []Op[*int]{
+			NewRecordedOp("add", IntRange(1, 5), strconv.Itoa, func(_ *T, s *int, v int) {
+				*s += v
+			}),
+		},
+	}
+	data := []byte{0, 1, 0, 2}
+	if tr := m.Trace(t, data); len(tr) == 0 || !strings.HasPrefix(tr[0], "add(") {
+		t.Errorf("Trace = %q, want add(<arg>) first", tr)
+	}
+	if rep := m.draws(t, data); !strings.Contains(rep, "op 0 add(") {
+		t.Errorf("draws report missing recorded args:\n%s", rep)
 	}
 }
