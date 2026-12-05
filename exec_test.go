@@ -462,7 +462,7 @@ func TestShrinkPreservesIdentity(t *testing.T) {
 		t.Fatalf("the original input must hit the big-value bug, got %+v", want)
 	}
 
-	got := m.Exec(m.shrink(t, data, nil)).Failure
+	got := m.Exec(m.shrink(t, data, nil, nil)).Failure
 	if got == nil {
 		t.Fatal("shrink returned an input that does not fail")
 	}

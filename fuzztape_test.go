@@ -506,6 +506,7 @@ func TestCleanupFailureIsAttributed(t *testing.T) {
 		t.Fatalf("cleanup failure did not fail the run; output:\n%s", out)
 	}
 	wantAll(t, out, "planted cleanup failure", "op sequence", "shrunk failing input")
+	wantNone(t, out, "did not reproduce")
 }
 
 // TestMachineCanary proves the harness has teeth: a planted invariant
@@ -522,6 +523,7 @@ func TestMachineCanary(t *testing.T) {
 		t.Fatalf("planted violation not found in 2000 cases; output:\n%s", out)
 	}
 	wantAll(t, out, "planted violation", "op sequence", "shrunk failing input", "fuzztape: draws (")
+	wantNone(t, out, "did not reproduce")
 }
 
 // panicker is the panic canary: an op that indexes out of range once
@@ -562,6 +564,7 @@ func TestMachinePanicCanary(t *testing.T) {
 	}
 	wantAll(t, out, "index out of range", "inc panicked", "op sequence",
 		"shrunk failing input", "saved failing input", "fuzztape: draws (", " inc (failed)")
+	wantNone(t, out, "did not reproduce")
 }
 
 // bubblePanicker is panicker under Bubble, for the symmetry check
@@ -584,6 +587,7 @@ func TestMachineBubblePanicCanary(t *testing.T) {
 	}
 	wantAll(t, out, "index out of range", "inc panicked", "op sequence", "shrunk failing input",
 		"fuzztape: draws (", " inc (failed)")
+	wantNone(t, out, "did not reproduce")
 }
 
 // TestMachineTracePanic proves Trace surfaces a panicking input rather
@@ -681,6 +685,7 @@ func TestMachineBubbleCanary(t *testing.T) {
 		t.Fatalf("planted leak not found in 200 cases; output:\n%s", out)
 	}
 	wantAll(t, out, "deadlock", "synctest bubble", "op sequence", "shrunk failing input")
+	wantNone(t, out, "did not reproduce")
 }
 
 // TestMachineBubbleShrinksLeak proves that shrink strictly reduces a
@@ -691,7 +696,7 @@ func TestMachineBubbleShrinksLeak(t *testing.T) {
 	// so 5 noops followed by leak is a 6-byte, 6-op failing input.
 	data := []byte{0, 0, 0, 0, 0, 2}
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
-		shrunk := leaker.shrink(t, data, nil)
+		shrunk := leaker.shrink(t, data, nil, nil)
 		ops := leaker.Trace(t, shrunk)
 		t.Logf("SHRUNK_LEN=%d SHRUNK_OPS=%d SHRUNK_DATA=%x", len(shrunk), len(ops), shrunk)
 		return
@@ -844,6 +849,16 @@ func runChild(t *testing.T, run string) (string, error) {
 	cmd.Env = append(os.Environ(), "FUZZTAPE_CANARY=1")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// wantNone fails t for every unwanted string found in out.
+func wantNone(t *testing.T, out string, unwanted ...string) {
+	t.Helper()
+	for _, u := range unwanted {
+		if strings.Contains(out, u) {
+			t.Errorf("child output has %q; output:\n%s", u, out)
+		}
+	}
 }
 
 // wantAll fails t for every want missing from out.

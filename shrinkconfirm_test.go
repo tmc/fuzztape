@@ -27,6 +27,8 @@ var (
 //     input, and when v < 50 only the first time v is drawn. The
 //     shrinker sees put(0) fail once and keeps it; no replay of it fails.
 //   - "alternate": every put fails at site A on odd executions only.
+//   - "switch": every put fails at site A on the first execution and at
+//     site B on every later one, so a replay fails, but not as found.
 func flaky(kind string, bubble bool) Machine[*int] {
 	flakyExecs, flakySeen = 0, map[int]bool{}
 	put := func(t *T, _ *int, v int) {
@@ -48,6 +50,11 @@ func flaky(kind string, bubble bool) Machine[*int] {
 			if flakyExecs%2 == 1 {
 				t.Fatalf("site A")
 			}
+		case "switch":
+			if flakyExecs == 1 {
+				t.Fatalf("site A")
+			}
+			t.Fatalf("site B")
 		}
 	}
 	return Machine[*int]{
@@ -78,6 +85,7 @@ func TestShrinkConfirm(t *testing.T) {
 	}{
 		{"first", wantUnshrunk},
 		{"seen", wantFails},
+		{"switch", wantUnshrunk},
 		{"alternate", func(t *testing.T, _ Machine[*int], out []byte) {
 			if bytes.Equal(out, flakyInput) {
 				t.Errorf("did not shrink %x", out)
@@ -90,7 +98,7 @@ func TestShrinkConfirm(t *testing.T) {
 			if want == nil || !strings.HasPrefix(want.Message, "site A") {
 				t.Fatalf("first execution of %x failed with %v; want site A", flakyInput, want)
 			}
-			tt.check(t, m, m.shrink(t, flakyInput, nil))
+			tt.check(t, m, m.shrink(t, flakyInput, want, nil))
 		})
 	}
 }
@@ -121,18 +129,19 @@ func TestShrinkConfirmReport(t *testing.T) {
 	useShrinker(t, true) // see TestShrinkConfirm; the child inherits it
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
 		for _, bubble := range []bool{false, true} {
-			for _, kind := range []string{"first", "seen"} {
+			for _, kind := range []string{"first", "seen", "switch"} {
 				t.Run(fmt.Sprintf("bubble=%v/%s", bubble, kind), func(t *testing.T) {
 					t.Chdir(t.TempDir())
 					m := flaky(kind, bubble)
 					m.Name = "FuzzFlaky"
 					// The case that found the failure is the first
 					// execution, as it is in Run.
-					t.Run("case", func(t *testing.T) { m.runTape(t, flakyInput, false, nil, nil, nil, nil, nil) })
+					var r Result
+					t.Run("case", func(t *testing.T) { m.runTape(t, flakyInput, false, nil, &r, nil, nil, nil) })
 					if flakyExecs != 1 {
 						t.Fatalf("the finding case ran %d executions; want 1", flakyExecs)
 					}
-					m.reportFailure(t, flakyInput, nil)
+					m.reportFailure(t, flakyInput, r.Failure, nil)
 					dir := filepath.Join("testdata", "fuzz", m.Name)
 					entries, err := os.ReadDir(dir)
 					if err != nil || len(entries) != 1 {
@@ -154,6 +163,7 @@ func TestShrinkConfirmReport(t *testing.T) {
 	for _, bubble := range []bool{false, true} {
 		for _, want := range []string{
 			fmt.Sprintf("SAVED bubble=%v first unshrunk=true", bubble),
+			fmt.Sprintf("SAVED bubble=%v switch unshrunk=true", bubble),
 			fmt.Sprintf("SAVED bubble=%v seen unshrunk=true fails=true", bubble),
 		} {
 			if !strings.Contains(out, want) {

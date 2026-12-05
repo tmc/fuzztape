@@ -30,7 +30,7 @@ func checkShrinkDropsUnreadTail(t *testing.T) {
 			continue
 		}
 		shrunk++
-		out := canary.shrink(t, data, nil)
+		out := canary.shrink(t, data, nil, nil)
 		log := new(choiceLog)
 		if canary.exec1(out, nil, log).Failure == nil {
 			t.Fatalf("shrunk input %x passes", out)

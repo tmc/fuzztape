@@ -271,7 +271,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			r, novel := m.again(t, name, d, w, &fs)
 			if novel {
 				t.Logf("fuzztape: %s fails differently from the %d failure(s) before it", name, len(fs.found)-1)
-				m.reportFailure(t, d, w)
+				m.reportFailure(t, d, r.Failure, w)
 			}
 			return r.targets, r.Failure == nil, fs.more()
 		}
@@ -292,7 +292,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			return r.targets, true, !h.stop(m.Health, iters)
 		}
 		fs.add(t, r.Failure)
-		m.reportFailure(t, d, w)
+		m.reportFailure(t, d, r.Failure, w)
 		return nil, false, failuresFlag.all && !m.Bubble && !failFast() && fs.more()
 	})
 	if len(s.labels) > 0 {
@@ -307,10 +307,10 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	h.report(t, m.Health)
 }
 
-// reportFailure shrinks a failing input, logs the result, and saves it
-// as a seed for permanent replay.
-func (m Machine[S]) reportFailure(t *testing.T, data []byte, w *watchdog) {
-	out := m.shrink(t, data, w)
+// reportFailure shrinks a failing input, which failed as found, logs the
+// result, and saves it as a seed for permanent replay.
+func (m Machine[S]) reportFailure(t *testing.T, data []byte, found *Failure, w *watchdog) {
+	out := m.shrink(t, data, found, w)
 	if bytes.Equal(out, data) {
 		t.Logf("fuzztape: failing input, not shrunk, %d bytes: %x", len(data), data)
 	} else {
@@ -603,26 +603,32 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 // failure's identity (see Failure.sameAs), which is more than Go's own
 // minimizer requires of a crasher.
 //
-// The identity comes from replaying data, up to confirmReplays times.
-// If no replay fails, the failure is nondeterministic or appears only
-// under Run, and shrinking would chase whatever failure the next attempt
-// happens to hit; shrink logs that and returns data unshrunk. The result is
+// The identity is found, the failure of the case that found data, and
+// shrink replays data up to confirmReplays times to see it fail that way
+// again. If no replay does, the failure is nondeterministic or appears
+// only under Run, and shrinking would chase whatever failure the next
+// attempt happens to hit, possibly another bug's; shrink logs that and
+// returns data unshrunk. A nil found takes the identity from the first
+// replay that fails. The result is
 // replayed the same way, and if it never fails as data did, shrink
 // returns data rather than a seed that was not seen to fail. A machine
 // that fails deterministically pays one replay at each end.
 //
 // Shrinking stops at a deadline (see shrinkDeadline) and reports the
 // smallest failing input found by then.
-func (m Machine[S]) shrink(t *testing.T, data []byte, w *watchdog) []byte {
+func (m Machine[S]) shrink(t *testing.T, data []byte, found *Failure, w *watchdog) []byte {
 	// replay runs d once, outside the shrink budget and deadline, and
 	// returns its failure.
 	replay := func(d []byte) *Failure { return m.execT(t, d, w, nil, nil).Failure }
-	// The identity to preserve, read from the input as it arrived.
-	var want *Failure
-	for i := 0; i < confirmReplays && want == nil; i++ {
-		want = replay(data)
+	want, seen := found, false
+	for i := 0; i < confirmReplays && !seen; i++ {
+		f := replay(data)
+		if want == nil {
+			want = f
+		}
+		seen = f != nil && want.sameAs(f)
 	}
-	if want == nil {
+	if !seen {
 		t.Logf("fuzztape: the failure did not reproduce in %d replays (nondeterministic, or it fails only under Run); not shrinking", confirmReplays)
 		return data
 	}
