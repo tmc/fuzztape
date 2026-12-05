@@ -117,8 +117,9 @@ Each addresses one way a stateful test can pass while testing nothing.
 - [`corpus`](corpus) — seed loading, and an audit naming the saved
   inputs that no longer decode to a distinct op sequence.
 - [`faults`](faults) — tape-driven fault injection: one-shot read and
-  write errors, dropped and partial writes, and sleeps that advance
-  virtual time.
+  write errors, a read cut after a chosen number of bytes, dropped and
+  partial writes, and sleeps that advance virtual time, on an
+  `io.ReadWriter`. Experimental wrappers add network and file faults.
 - [`history`](history) — a `Machine.Exec` history written as NDJSON for
   TLA+ trace validation, with an end marker declaring the event count,
   so a truncated trace is rejected instead of validating as a shorter

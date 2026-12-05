@@ -11,7 +11,9 @@ import (
 
 // Explore runs a finite goroutine workload under every ordering of
 // dependent operations. It returns the number of schedules executed.
-// Call it from an ordinary test, outside a synctest bubble.
+// A schedule that fails ends t, as [synctest.Test] does, so no schedule
+// runs after it. Call it from an ordinary test, outside a synctest
+// bubble.
 //
 // Each schedule gets a fresh bubble. start sets up fresh state, starts
 // workers with [Scheduler.Go], and returns an optional function to check
