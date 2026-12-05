@@ -83,3 +83,13 @@ func rerun(name string, seed int64) string {
 	top, _, _ := strings.Cut(name, "/")
 	return fmt.Sprintf("go test -run '^%s$' -fuzztape.seed=%d", regexp.QuoteMeta(top), seed)
 }
+
+// subtestsFlag is the -fuzztape.subtests flag, registered only in a test
+// binary, like seedFlag.
+var subtestsFlag = func() *bool {
+	b := new(bool)
+	if testing.Testing() {
+		flag.BoolVar(b, "fuzztape.subtests", false, "run each Machine.Run random case in its own caseNNNN subtest")
+	}
+	return b
+}()

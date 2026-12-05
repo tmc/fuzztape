@@ -252,12 +252,18 @@ func inBubble() (ok bool) {
 // is non-nil and the choices it decodes in log if that is. It is Exec's body
 // and the failure oracle shrink uses for an unbubbled machine.
 func (m Machine[S]) exec1(data []byte, splits *[]int, log *choiceLog) Result {
+	return m.execute(data, splits, nil, log, "")
+}
+
+// execute is exec1 that also counts the input in h, if h is non-nil, and
+// gives the ops' [T.Name] name.
+func (m Machine[S]) execute(data []byte, splits *[]int, h *health, log *choiceLog, name string) Result {
 	var result Result
-	r := new(execReporter)
+	r := &execReporter{name: name}
 	if log != nil {
 		r.notes = log.notes
 	}
-	e := &execution[S]{reporter: r, result: &result, phase: PhaseInit, op: -1}
+	e := &execution[S]{reporter: r, result: &result, phase: PhaseInit, op: -1, health: h}
 	defer r.removeDirs()
 	tape := New(data)
 	tape.log = log
@@ -419,8 +425,18 @@ func (e *execution[S]) panicked(r any, site string) {
 func (e *execution[S]) applied() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := make([]string, 0, len(e.result.Records)+1)
-	for _, r := range e.result.Records {
+	out := formatRecords(e.result.Records)
+	if e.note != "" {
+		out = append(out, e.note)
+	}
+	return out
+}
+
+// formatRecords renders records as the op-sequence lines a failing input
+// logs.
+func formatRecords(records []Record) []string {
+	out := make([]string, 0, len(records)+1)
+	for _, r := range records {
 		name := r.Name
 		if r.Args != "" {
 			name += "(" + r.Args + ")"
@@ -433,9 +449,6 @@ func (e *execution[S]) applied() []string {
 		default:
 			out = append(out, name)
 		}
-	}
-	if e.note != "" {
-		out = append(out, e.note)
 	}
 	return out
 }
@@ -645,6 +658,7 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 // [T.TempDir] hands out, which no testing.TB is present to remove.
 type execReporter struct {
 	mu    sync.Mutex
+	name  string
 	dirs  []string
 	notes *[]string // if non-nil, where Logf appends
 }
@@ -664,7 +678,7 @@ func (r *execReporter) Logf(format string, args ...any) {
 	r.mu.Unlock()
 }
 
-func (r *execReporter) Name() string { return "" }
+func (r *execReporter) Name() string { return r.name }
 
 func (r *execReporter) testingTB() testing.TB { return nil }
 

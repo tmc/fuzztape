@@ -98,6 +98,12 @@ it. Two flags change that:
     reports each failure of a different kind, where Run otherwise stops
     at the first.
 
+A passing random case runs without a subtest of its own, so go test -v
+prints a few lines per Run, not one per case; a failing case is
+reported in a subtest named for it, such as TestStack/case0042.
+-fuzztape.subtests runs every case in its own subtest, as does a
+-test.run pattern containing a '/'.
+
 Setting [Machine.Bubble] runs each case inside a [testing/synctest]
 bubble: time is virtual, and the bubble's exit check turns every case
 into a goroutine-leak check.

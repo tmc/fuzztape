@@ -94,7 +94,10 @@ fuzztape: seed 42 (rerun: go test -run '^TestStack$' -fuzztape.seed=42)
 `-fuzztape.seed=name` derives the seed from the test name instead, so a
 CI gate tries the same inputs on every run. `-fuzztape.failures=all`
 keeps searching after the first failure and reports each failure of a
-different kind.
+different kind. A passing case runs without a subtest of its own, so
+`go test -v` stays short; a failing one is reported in a subtest named
+for it, such as `TestStack/case0042`, and `-fuzztape.subtests` runs
+every case in its own subtest.
 
 Ops receive a `*fuzztape.T`: the tape they draw from and the failure
 reporting of the test running them. Report a violation with `t.Fatalf`,

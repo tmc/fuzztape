@@ -251,6 +251,16 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 // after one has failed. Run stops at its first failure by default, as
 // Hegel does.
 //
+// Run executes a passing random case without a subtest, so it costs no
+// subtest and prints nothing under go test -v. It reports a failing
+// case in a subtest named caseNNNN, running the input once more there
+// so the report carries the file:line, Errorf and Logf lines, and panic
+// stack of a run under the test. -fuzztape.subtests, or a -test.run
+// pattern containing a '/', runs every case in its own subtest
+// instead, which -test.run 'TestX/case0003' needs to select one case.
+// Under the default, an op that calls FailNow, SkipNow or Goexit on the
+// test's own *testing.T ends the whole test, and Run fails it.
+//
 // Under go test -artifacts, Run also writes each failing input it
 // saves, and its draws report, to the test's artifact directory
 // ([testing.T.ArtifactDir]) as <hash>.tape.bin and <hash>.draws.txt.
@@ -312,6 +322,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	s := newSearch(seed, iters)
 	h := newHealth(m.Ops)
 	var fs failures
+	subtests := *subtestsFlag || hasSubtestPattern()
 	hunt(s, iters, func(i int, d []byte) (map[string]float64, *choiceLog, bool, bool) {
 		name := fmt.Sprintf("case%04d", i)
 		var r Result
@@ -323,19 +334,25 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			}
 			return r.targets, log, r.Failure == nil, fs.more()
 		}
-		ran := false
 		log := new(choiceLog)
-		ok := t.Run(name, func(t *testing.T) {
-			ran = true
-			m.runTape(t, d, true, nil, &r, w, h, log)
-		})
-		// A case -test.run filtered out never ran: it is not a case
-		// that applied no op, and counting it as one fails the health
-		// of a run that replays only its seeds.
-		if ran {
-			h.endCase()
+		var ok bool
+		if subtests {
+			ran := false
+			ok = t.Run(name, func(t *testing.T) {
+				ran = true
+				m.runTape(t, d, true, nil, &r, w, h, log)
+			})
+			// A case -test.run filtered out never ran: it is not a case
+			// that applied no op, and counting it as one fails the health
+			// of a run that replays only its seeds.
+			if ran {
+				h.endCase()
+			} else {
+				h.filtered++
+			}
 		} else {
-			h.filtered++
+			r = m.execDirect(t, name, d, w, h, log)
+			ok = r.Failure == nil
 		}
 		if ok {
 			return r.targets, log, true, !h.stop(m.Health, iters)
@@ -354,6 +371,55 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 		return
 	}
 	h.report(t, m.Health)
+}
+
+// execDirect runs a random case of Run on t's goroutine rather than in
+// a subtest, which costs a passing case no subtest and no output. A
+// failing case is then run once more in a subtest named for it, the
+// way every case runs under -fuzztape.subtests, so that its report
+// carries what only a run under the test can: the file:line of each
+// Errorf and Fatalf, every one of them, the case's Logf lines, and a
+// panic's stack. If that run passes, the subtest reports what the
+// first one found.
+//
+// An op that calls FailNow, SkipNow or runtime.Goexit on t itself, not
+// on its *T, now ends Run's goroutine, where under a subtest it ended
+// only the subtest. execDirect marks t failed when that happens, so a
+// t.Skip meant for the whole test cannot pass the Run silently.
+func (m Machine[S]) execDirect(t *testing.T, name string, data []byte, w *watchdog, h *health, log *choiceLog) Result {
+	returned := false
+	defer func() {
+		if !returned {
+			t.Errorf("fuzztape: %s ended the test from inside the machine: an op, Init or Check called FailNow, SkipNow or runtime.Goexit on the *testing.T, which ends the whole test; use the *fuzztape.T it was given", name)
+		}
+	}()
+	r := m.execTHealth(t, data, w, nil, h, log)
+	h.endCase()
+	returned = true
+	if r.Failure == nil {
+		return r
+	}
+	var again Result
+	t.Run(name, func(t *testing.T) {
+		m.runTape(t, data, true, nil, &again, w, nil, nil)
+		if again.Failure == nil {
+			t.Errorf("%s", r.Failure.Message)
+			t.Logf("fuzztape: passed when run again under the test; op sequence when it failed (%d ops):\n\t%s",
+				len(r.Records), strings.Join(formatRecords(r.Records), "\n\t"))
+		}
+	})
+	if again.Failure != nil {
+		return again
+	}
+	return r
+}
+
+// hasSubtestPattern reports whether -test.run selects subtests, as
+// "TestX/case0003" does. Run then runs every case in a subtest, so the
+// pattern can match it.
+func hasSubtestPattern() bool {
+	f := flag.Lookup("test.run")
+	return f != nil && strings.Contains(f.Value.String(), "/")
 }
 
 // defaultRuns counts, per test, the Runs that left Machine.Name empty.
@@ -476,10 +542,16 @@ func (m Machine[S]) draws(t *testing.T, data []byte) string {
 // many times for a test that has already failed, and under -failfast
 // t.Run returns without running anything once a test has failed, which
 // would make every execution pass.
-func (m Machine[S]) execT(t *testing.T, data []byte, w *watchdog, splits *[]int, log *choiceLog) (r Result) {
+func (m Machine[S]) execT(t *testing.T, data []byte, w *watchdog, splits *[]int, log *choiceLog) Result {
+	return m.execTHealth(t, data, w, splits, nil, log)
+}
+
+// execTHealth is execT that also counts the input in h, if h is
+// non-nil. Run uses it for random cases that it runs without a subtest.
+func (m Machine[S]) execTHealth(t *testing.T, data []byte, w *watchdog, splits *[]int, h *health, log *choiceLog) (r Result) {
 	defer w.tick()
 	if !m.Bubble {
-		return m.exec1(data, splits, log)
+		return m.execute(data, splits, h, log, t.Name())
 	}
 	defer func() {
 		if p := recover(); p != nil && r.Failure == nil {
@@ -492,7 +564,7 @@ func (m Machine[S]) execT(t *testing.T, data []byte, w *watchdog, splits *[]int,
 			}
 		}
 	}()
-	synctest.Test(t, func(*testing.T) { r = m.exec1(data, splits, log) })
+	synctest.Test(t, func(*testing.T) { r = m.execute(data, splits, h, log, t.Name()) })
 	return r
 }
 

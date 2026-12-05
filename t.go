@@ -206,7 +206,9 @@ func (t *T) runCleanups() {
 	f()
 }
 
-// Name returns the name of the running test.
+// Name returns the name of the running test: under [Machine.Run], the
+// test that called Run, or the subtest a seed or case runs in; under
+// [Machine.Exec], "".
 func (t *T) Name() string { return t.report.Name() }
 
 // TempDir returns a temporary directory for the running test, removed
