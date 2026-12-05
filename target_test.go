@@ -168,7 +168,7 @@ func retryBug(limit int) plantedBug {
 
 // casesToFailure runs the search Run runs, with exec1 as the oracle, and
 // returns the 1-based case that first failed, or 0 if none did.
-func casesToFailure(m Machine[*int], seed int64, budget int) int {
+func casesToFailure[S any](m Machine[S], seed int64, budget int) int {
 	failed := 0
 	hunt(newSearch(seed, budget), budget, func(i int, data []byte) (map[string]float64, bool, bool) {
 		r := m.exec1(data, nil, nil)
