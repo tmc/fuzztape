@@ -2,7 +2,9 @@ package fuzztape
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -249,6 +251,10 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 // after one has failed. Run stops at its first failure by default, as
 // Hegel does.
 //
+// Under go test -artifacts, Run also writes each failing input it
+// saves, and its draws report, to the test's artifact directory
+// ([testing.T.ArtifactDir]) as <hash>.tape.bin and <hash>.draws.txt.
+//
 // Under go test -short, Run cuts iters above 50 to a fifth, but to no
 // fewer than 20 or [Health] MinCases, and logs that it did. It still
 // replays every saved input.
@@ -413,11 +419,44 @@ func (m Machine[S]) reportFailure(t *testing.T, data []byte, found *Failure, w *
 	} else {
 		t.Logf("fuzztape: saved failing input to %s", path)
 	}
+	var report string
 	if td, ok := t.Deadline(); !fits(time.Now(), td, ok, cost) {
 		t.Logf("fuzztape: no time left before the test's deadline to report the draws")
-		return
+	} else {
+		report = m.draws(t, data)
+		t.Log(report)
 	}
-	t.Log(m.draws(t, data))
+	if artifactsEnabled() {
+		writeArtifacts(t, data, report)
+	}
+}
+
+// writeArtifacts writes a failing input, and its draws report if there
+// is one, to t's artifact directory. The files are named for the
+// input's SHA-256, so the failures of one test do not overwrite each
+// other.
+func writeArtifacts(t *testing.T, data []byte, report string) {
+	sum := sha256.Sum256(data)
+	base := filepath.Join(t.ArtifactDir(), fmt.Sprintf("%x", sum[:8]))
+	write := func(path string, b []byte) {
+		if err := os.WriteFile(path, b, 0o666); err != nil {
+			t.Logf("fuzztape: write artifact: %v", err)
+			return
+		}
+		t.Logf("fuzztape: wrote artifact %s", path)
+	}
+	write(base+".tape.bin", data)
+	if report != "" {
+		write(base+".draws.txt", []byte(report+"\n"))
+	}
+}
+
+// artifactsEnabled reports whether the test binary is running with
+// -test.artifacts. Without it, t.ArtifactDir is a temporary directory
+// removed when the test ends, so writing there would only waste time.
+func artifactsEnabled() bool {
+	f := flag.Lookup("test.artifacts")
+	return f != nil && f.Value.String() == "true"
 }
 
 // draws executes data once more with a choice log attached and renders
