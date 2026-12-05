@@ -47,7 +47,7 @@ import (
 	"github.com/tmc/fuzztape"
 )
 
-// maxSteps bounds [Scheduler.Settle], so a goroutine that yields
+// maxSteps bounds [Scheduler.Settle] and each [Explore] schedule, so a goroutine that yields
 // forever is reported rather than hanging the run.
 const maxSteps = 10000
 

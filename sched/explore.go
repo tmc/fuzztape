@@ -75,17 +75,27 @@ type alternative struct {
 func (x *search) run(t *testing.T, s *Scheduler) {
 	t.Helper()
 	synctest.Wait()
+	steps := 0
 	for i, p := range x.path {
 		if !p.matches(s.parked) {
 			t.Fatalf("sched: different workers or operation labels replaying step %d", i+1)
 		}
 		s.release(p.pick)
+		steps++
 	}
 	for len(s.parked) > 0 {
+		if steps++; steps > maxSteps {
+			t.Fatalf("sched: still scheduling after %d steps; a goroutine yields without making progress\nschedule: %s",
+				maxSteps, s.String())
+		}
 		if !x.extend(s.parked) {
 			// All remaining workers are asleep. Finish this run without
 			// adding branches. The check and the run count still include it.
 			for len(s.parked) > 0 {
+				if steps++; steps > maxSteps {
+					t.Fatalf("sched: still scheduling after %d steps; a goroutine yields without making progress\nschedule: %s",
+						maxSteps, s.String())
+				}
 				s.release(0)
 			}
 			return
