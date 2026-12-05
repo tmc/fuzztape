@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
+	"testing/fstest"
 
 	"github.com/tmc/fuzztape"
 	"github.com/tmc/fuzztape/faults"
@@ -106,4 +108,46 @@ func ExampleConnOp() {
 	m.Exec([]byte{0, 0, 1})
 	// Output:
 	// read: i/o timeout
+}
+
+// An FS wraps an fs.FS. Here an Open fails once, and then a read is
+// cut short.
+func ExampleFS() {
+	fsys := faults.NewFS(fstest.MapFS{"config": {Data: []byte("debug=true\n")}})
+
+	fsys.FailOpen(fs.ErrPermission)
+	_, err := fsys.Open("config")
+	fmt.Println(err)
+
+	f, _ := fsys.Open("config")
+	defer f.Close()
+	fsys.ShortRead(5)
+	b := make([]byte, 64)
+	n, err := f.Read(b)
+	fmt.Printf("%q %v\n", b[:n], err)
+	// Output:
+	// permission denied
+	// "debug" <nil>
+}
+
+// FSOp draws a file-system fault from the tape: here the first op arms
+// an Open failure, and the load that follows reports it.
+func ExampleFSOp() {
+	type state struct{ fsys *faults.FS }
+	m := fuzztape.Machine[*state]{
+		Init: func(*fuzztape.T) *state {
+			return &state{fsys: faults.NewFS(fstest.MapFS{"config": {Data: []byte("debug=true\n")}})}
+		},
+		Ops: []fuzztape.Op[*state]{
+			faults.FSOp("fault", func(s *state) *faults.FS { return s.fsys }, fs.ErrPermission),
+			{Name: "load", Apply: func(_ *fuzztape.T, s *state) {
+				b, err := fs.ReadFile(s.fsys, "config")
+				fmt.Printf("load: %q %v\n", b, err)
+			}},
+		},
+		MaxOps: 2,
+	}
+	m.Exec([]byte{0, 0, 0, 1})
+	// Output:
+	// load: "" permission denied
 }

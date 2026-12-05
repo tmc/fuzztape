@@ -10,7 +10,8 @@
 //
 // A [Conn] does the same for a [net.Conn], adding the faults a network
 // connection has and a byte stream does not: deadline timeouts and
-// half-closes.
+// half-closes. An [FS] arms faults on an [io/fs.FS] and the files
+// opened through it.
 package faults
 
 import (
