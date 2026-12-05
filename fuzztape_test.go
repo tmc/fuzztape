@@ -877,10 +877,29 @@ func wantAll(t *testing.T, out string, wants ...string) {
 
 // FuzzMachineCanaryClean is the fuzz-mode integration check: the clean
 // machine holds under arbitrary inputs. Run with -fuzz to explore.
+//
+// TestFuzzNameMismatch runs it with FUZZTAPE_FUZZNAME set, as a Fuzz
+// whose Machine.Name is not the target's.
 func FuzzMachineCanaryClean(f *testing.F) {
 	f.Add([]byte{})
 	f.Add(bytes.Repeat([]byte{0xff}, 128))
-	clean.Fuzz(f)
+	m := clean
+	m.Name = os.Getenv("FUZZTAPE_FUZZNAME")
+	m.Fuzz(f)
+}
+
+// TestFuzzNameMismatch checks that a Machine.Name other than the fuzz
+// target's is logged, not treated as a failure: go test still runs the
+// target on its own corpus.
+func TestFuzzNameMismatch(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^FuzzMachineCanaryClean$", "-test.v")
+	cmd.Env = append(os.Environ(), "FUZZTAPE_FUZZNAME=FuzzOther")
+	b, err := cmd.CombinedOutput()
+	out := string(b)
+	if err != nil {
+		t.Fatalf("fuzz target failed: %v\n%s", err, out)
+	}
+	wantAll(t, out, `fuzztape: Machine.Name "FuzzOther" is not the fuzz target's name "FuzzMachineCanaryClean"`)
 }
 
 // TestIntNHugeBound covers the selector byte that used to spin. Byte 3

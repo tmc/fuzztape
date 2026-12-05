@@ -196,6 +196,11 @@ func (m Machine[S]) validate() error {
 // -fuzztime budgets, minimization, and seeds via f.Add behave as for
 // any other fuzz target.
 //
+// go test keeps a fuzz target's corpus under testdata/fuzz/ and the
+// target's own name, whatever [Machine.Name] says. If Name is set to
+// something else, the target and [Machine.Run] use different corpora,
+// and Fuzz logs that.
+//
 // Stall does not apply here. The fuzzing engine runs inputs in worker
 // processes and already supervises them: a worker that stops responding
 // is killed and its input recorded as a crasher. A watchdog in this
@@ -205,6 +210,10 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 	if err := m.validate(); err != nil {
 		f.Helper()
 		f.Fatal(err)
+	}
+	if m.Name != "" && m.Name != f.Name() {
+		f.Logf("fuzztape: Machine.Name %q is not the fuzz target's name %q: Run saves to testdata/fuzz/%s, but this target reads testdata/fuzz/%s",
+			m.Name, f.Name(), m.Name, f.Name())
 	}
 	var targets fuzzTargets
 	f.Fuzz(func(t *testing.T, data []byte) {
