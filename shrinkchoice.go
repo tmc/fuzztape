@@ -119,6 +119,7 @@ func (s *choiceShrinker) shrink() []byte {
 		s.minimizeBytes()
 		s.swapSpans()
 		s.redistribute()
+		s.shiftRuns()
 		if !s.key.less(before) {
 			break
 		}
@@ -408,6 +409,81 @@ func (s *choiceShrinker) redistribute() {
 					hi = mid
 				}
 			}
+		}
+	}
+}
+
+// shiftRuns lowers maximal contiguous runs of k >= 2 integer choices of the
+// same bound by a shared delta, collapsing coupled constraints (such as
+// ordered windows a < b < c with c - a <= 30) that single-choice shrinking
+// and pair redistribution cannot move.
+func (s *choiceShrinker) shiftRuns() {
+	for i := 0; i < len(s.log.choices) && !s.spent(); {
+		c := s.log.choices[i]
+		if c.kind != intNChoice || c.n == 0 || c.value == 0 {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(s.log.choices) {
+			cj := s.log.choices[j]
+			if cj.kind != intNChoice || cj.bound != c.bound || cj.n == 0 || cj.value == 0 {
+				break
+			}
+			j++
+		}
+		if j-i < 2 {
+			i = j
+			continue
+		}
+		s.shiftWindow(i, j)
+		i = j
+	}
+}
+
+func (s *choiceShrinker) shiftWindow(start, end int) {
+	if end > len(s.log.choices) || end-start < 2 {
+		return
+	}
+	minVal := s.log.choices[start].value
+	for k := start + 1; k < end; k++ {
+		minVal = min(minVal, s.log.choices[k].value)
+	}
+	if minVal == 0 {
+		return
+	}
+	shift := func(delta uint64) bool {
+		if delta == 0 || end > len(s.log.choices) {
+			return false
+		}
+		d := s.data
+		for k := end - 1; k >= start; k-- {
+			ck := s.log.choices[k]
+			if ck.n == 0 || ck.value < delta {
+				return false
+			}
+			enc, ok := s.encode(d, ck, ck.value-delta)
+			if !ok {
+				return false
+			}
+			d = slices.Concat(d[:ck.off], enc, d[ck.off+ck.n:])
+		}
+		return s.try(d)
+	}
+	if shift(minVal) {
+		return
+	}
+	if !shift(1) {
+		return
+	}
+	// Delta=1 succeeded; binary search the remaining [0, minVal-1] shift.
+	lo, hi := uint64(0), minVal-1
+	for hi-lo > 1 && !s.spent() {
+		mid := lo + (hi-lo)/2
+		if shift(mid - lo) {
+			lo = mid
+		} else {
+			hi = mid
 		}
 	}
 }

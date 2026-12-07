@@ -764,3 +764,70 @@ func TestChoiceShrinkBubble(t *testing.T) {
 		t.Logf("%s: minimum reached bytes %d/%d, choices %d/%d", c.name, reached[c.name+" choices=false"], seeds, reached[c.name+" choices=true"], seeds)
 	}
 }
+
+// TestLockstepShrink checks that coupled k-variable constraints (k=3 and k=4)
+// shrink to their exact known minima via lockstep window shifting.
+func TestLockstepShrink(t *testing.T) {
+	t.Run("ordered-triple", func(t *testing.T) {
+		g := IntRange(0, 1000)
+		var got [3]int
+		m := Machine[struct{}]{
+			MaxOps: 1,
+			Init:   func(*T) struct{} { return struct{}{} },
+			Ops: []Op[struct{}]{{
+				Name: "prop",
+				Apply: func(ft *T, _ struct{}) {
+					a, b, c := g(ft.Tape), g(ft.Tape), g(ft.Tape)
+					if !(a < b && b < c) {
+						ft.Rejectf("unordered")
+						return
+					}
+					if a >= 100 && c-a <= 30 {
+						got = [3]int{a, b, c}
+						ft.Fatalf("tight triple (%d,%d,%d)", a, b, c)
+					}
+				},
+			}},
+		}
+		in := slices.Concat(encInt(0, 1), encInt(658, 1001), encInt(673, 1001), encInt(688, 1001))
+		out, _ := m.shrink(t, in, nil, nil)
+		res := m.exec1(out, nil, nil)
+		if res.Failure == nil {
+			t.Fatalf("shrunk input passed")
+		}
+		if got != [3]int{100, 101, 102} {
+			t.Fatalf("shrunk triple = %v, want [100 101 102]", got)
+		}
+	})
+	t.Run("ordered-quad", func(t *testing.T) {
+		g := IntRange(0, 500)
+		var got [4]int
+		m := Machine[struct{}]{
+			MaxOps: 1,
+			Init:   func(*T) struct{} { return struct{}{} },
+			Ops: []Op[struct{}]{{
+				Name: "prop",
+				Apply: func(ft *T, _ struct{}) {
+					a, b, c, d := g(ft.Tape), g(ft.Tape), g(ft.Tape), g(ft.Tape)
+					if !(a < b && b < c && c < d) {
+						ft.Rejectf("unordered")
+						return
+					}
+					if a >= 50 && d-a <= 40 {
+						got = [4]int{a, b, c, d}
+						ft.Fatalf("tight quad (%d,%d,%d,%d)", a, b, c, d)
+					}
+				},
+			}},
+		}
+		in := slices.Concat(encInt(0, 1), encInt(233, 501), encInt(234, 501), encInt(256, 501), encInt(257, 501))
+		out, _ := m.shrink(t, in, nil, nil)
+		res := m.exec1(out, nil, nil)
+		if res.Failure == nil {
+			t.Fatalf("shrunk input passed")
+		}
+		if got != [4]int{50, 51, 52, 53} {
+			t.Fatalf("shrunk quad = %v, want [50 51 52 53]", got)
+		}
+	})
+}
