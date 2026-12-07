@@ -102,6 +102,13 @@ type search struct {
 	// It is for tests and benchmarks of splicing.
 	spliceAlways bool
 
+	// maxOps is the machine's step limit (0 means default 64), and tapeMax
+	// is the estimated byte length needed for a random input to reach up to
+	// min(maxOps, 64) steps without running out of tape.
+	maxOps    int
+	tapeMax   int
+	randCount int
+
 	// climbs holds the choice-stepping climb on each label's best
 	// input, and climbing the climb the last input returned stepped.
 	climbs   map[string]*climb
@@ -119,6 +126,7 @@ func newSearch(seed int64, iters int) *search {
 		cases:  rand.New(rand.NewSource(seed)),
 		mut:    rand.New(rand.NewSource(seed ^ 0x5eed7a26e7)),
 		iters:  iters,
+		maxOps: 64,
 		best:   make(map[string]scored),
 		climbs: make(map[string]*climb),
 	}
@@ -147,7 +155,12 @@ func (s *search) next() []byte {
 		}
 	}
 	s.random = true
-	data := make([]byte, 16+s.cases.Intn(496))
+	n := 16 + s.cases.Intn(496)
+	if s.tapeMax > n && s.randCount%3 != 0 {
+		n = min(maxMutant, s.tapeMax)
+	}
+	s.randCount++
+	data := make([]byte, n)
 	s.cases.Read(data)
 	return data
 }
@@ -180,9 +193,37 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 	if c != nil {
 		c.observe(nil, nil, math.Inf(-1))
 	}
+	if s.random && log != nil && s.maxOps > 1 {
+		s.adaptTapeLen(len(data), log)
+	}
 	if s.random && log != nil && (len(s.labels) > 0 || s.spliceAlways) {
 		s.splice = scored{data: data, log: log}
 		s.splices = spliceRounds
+	}
+}
+
+// adaptTapeLen estimates how many bytes a random tape needs to reach
+// min(s.maxOps, 64) ops, based on the ops and bytes consumed by log.
+func (s *search) adaptTapeLen(dataLen int, log *choiceLog) {
+	ops := 0
+	for k, sp := range log.spans {
+		if sp.depth == 0 && !(k == 0 && sp.label == "Init") {
+			ops++
+		}
+	}
+	if ops == 0 {
+		return
+	}
+	used := log.consumed()
+	if used == 0 {
+		return
+	}
+	targetOps := min(s.maxOps, 64)
+	ranOut := used >= dataLen || (len(log.choices) > 0 && log.choices[len(log.choices)-1].over)
+	if ops < targetOps && ranOut {
+		bytesPerOp := (used + ops - 1) / ops
+		need := min(targetOps*bytesPerOp+32, maxMutant)
+		s.tapeMax = max(s.tapeMax, need)
 	}
 }
 

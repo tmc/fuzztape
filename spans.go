@@ -95,9 +95,19 @@ func spliceSpans(rng *rand.Rand, data []byte, log *choiceLog) ([]byte, bool) {
 	used := log.consumed()
 	g := groups[rng.Intn(len(groups))]
 	i := rng.Intn(len(g))
-	j := rng.Intn(len(g) - 1)
-	if j >= i {
-		j++
+	var j int
+	if len(g) > 4 && rng.Intn(2) == 0 {
+		lo := max(0, i-3)
+		hi := min(len(g)-1, i+3)
+		j = lo + rng.Intn(hi-lo)
+		if j >= i {
+			j++
+		}
+	} else {
+		j = rng.Intn(len(g) - 1)
+		if j >= i {
+			j++
+		}
 	}
 	a, b := g[i], g[j]
 	if a.start > b.start || a.start == b.start && a.end < b.end {

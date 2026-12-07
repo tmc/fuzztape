@@ -320,6 +320,9 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	seed := seedFlag.seed(t.Name())
 	t.Logf("fuzztape: seed %d (rerun: %s)", seed, rerun(t.Name(), seed))
 	s := newSearch(seed, iters)
+	if m.MaxOps > 0 {
+		s.maxOps = m.MaxOps
+	}
 	h := newHealth(m.Ops)
 	var fs failures
 	subtests := *subtestsFlag || hasSubtestPattern()

@@ -8,40 +8,43 @@ import (
 	"testing"
 )
 
-// TestSearchKeepsSeedStream checks that a search no input has scored
-// generates exactly the inputs Run generated before it spliced or
-// steered, whatever they decode to, so a seed names the same cases, and
-// that with splicing on the random inputs are still that stream, in
-// order, with span mutants between them.
+// TestSearchKeepsSeedStream checks that splicing does not shift the
+// random input stream: with splicing on, the random inputs are the same
+// sequence, in order, as with splicing off, with span mutants between them.
 func TestSearchKeepsSeedStream(t *testing.T) {
 	m := dupRecord()
-	for _, splice := range []bool{false, true} {
-		for _, seed := range []int64{1, 2, 42, -7} {
-			rng := rand.New(rand.NewSource(seed))
-			s := newSearch(seed, 200)
-			s.spliceAlways = splice
-			mutants := 0
-			for i := range 200 {
-				got := s.next()
-				if !s.random {
-					mutants++
-				} else {
-					want := make([]byte, 16+rng.Intn(496))
-					rng.Read(want)
-					if !bytes.Equal(got, want) {
-						t.Fatalf("splice=%v seed %d case %d: random input diverged from the unsteered stream", splice, seed, i)
-					}
+	for _, seed := range []int64{1, 2, 42, -7} {
+		var base [][]byte
+		s0 := newSearch(seed, 200)
+		for range 200 {
+			got := s0.next()
+			if !s0.random {
+				t.Fatalf("seed %d: unscored search without spliceAlways produced a mutant", seed)
+			}
+			base = append(base, got)
+			log := new(choiceLog)
+			m.exec1(got, nil, log)
+			s0.observe(got, log, nil)
+		}
+		s := newSearch(seed, 200)
+		s.spliceAlways = true
+		mutants, randIdx := 0, 0
+		for i := range 200 {
+			got := s.next()
+			if !s.random {
+				mutants++
+			} else {
+				if !bytes.Equal(got, base[randIdx]) {
+					t.Fatalf("seed %d case %d (random #%d): random input diverged from unspliced stream", seed, i, randIdx)
 				}
-				log := new(choiceLog)
-				m.exec1(got, nil, log)
-				s.observe(got, log, nil)
+				randIdx++
 			}
-			switch {
-			case !splice && mutants > 0:
-				t.Errorf("seed %d: %d of 200 inputs of an unscored search were mutants; want none", seed, mutants)
-			case splice && (mutants < 50 || mutants > 100):
-				t.Errorf("seed %d: %d of 200 inputs were span mutants; want one after most random inputs", seed, mutants)
-			}
+			log := new(choiceLog)
+			m.exec1(got, nil, log)
+			s.observe(got, log, nil)
+		}
+		if mutants < 50 || mutants > 100 {
+			t.Errorf("seed %d: %d of 200 inputs were span mutants; want one after most random inputs", seed, mutants)
 		}
 	}
 }

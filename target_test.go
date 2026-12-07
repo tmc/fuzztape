@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -156,6 +157,9 @@ func casesToFailure[S any](m Machine[S], seed int64, budget int) int {
 
 // casesToFailureIn is casesToFailure with the search s.
 func casesToFailureIn[S any](m Machine[S], s *search, budget int) int {
+	if m.MaxOps > 0 {
+		s.maxOps = m.MaxOps
+	}
 	failed := 0
 	hunt(s, budget, func(i int, data []byte) (map[string]float64, *choiceLog, bool, bool) {
 		log := new(choiceLog)
@@ -291,5 +295,66 @@ func TestClimbPassesFailures(t *testing.T) {
 	})
 	if steps == 0 || repeats > steps/2 {
 		t.Fatalf("%d of %d failing climb steps repeated the step before; want few", repeats, steps)
+	}
+}
+
+// TestSearchMultiStepLength checks that a Machine with MaxOps=50 actually
+// reaches ~50 steps per case (both for 0-arg ops and multi-arg ops), instead
+// of running out of tape around 16-25 steps.
+func TestSearchMultiStepLength(t *testing.T) {
+	type arg struct{ k, v int }
+	kvGen := Gen[arg](func(tp *Tape) arg {
+		return arg{k: IntRange(0, 15)(tp), v: IntRange(0, 100)(tp)}
+	})
+	noHealth := Health{MaxRejected: -1, MaxRejectedOps: -1, MaxOverrun: -1}
+	for _, tc := range []struct {
+		name string
+		ops  []Op[*int]
+	}{
+		{
+			name: "zero-arg",
+			ops: []Op[*int]{
+				{Name: "a", Apply: func(_ *T, n *int) { *n++ }},
+				{Name: "b", Apply: func(_ *T, n *int) { *n++ }},
+			},
+		},
+		{
+			name: "two-arg",
+			ops: []Op[*int]{
+				NewOp("save", kvGen, func(_ *T, n *int, _ arg) { *n++ }),
+				NewOp("del", IntRange(0, 15), func(_ *T, n *int, _ int) { *n++ }),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var lens []int
+			m := Machine[*int]{
+				Name:   "test_multistep_" + tc.name,
+				MaxOps: 50,
+				Health: noHealth,
+				Init: func(ft *T) *int {
+					n := new(int)
+					ft.Cleanup(func() { lens = append(lens, *n) })
+					return n
+				},
+				Ops: tc.ops,
+			}
+			origWD, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chdir(t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = os.Chdir(origWD) }()
+			m.Run(t, 50)
+			slices.Sort(lens)
+			med := lens[len(lens)/2]
+			mx := lens[len(lens)-1]
+			t.Logf("%s: median=%d max=%d (want median>=45, max==50)", tc.name, med, mx)
+			if med < 45 || mx < 50 {
+				t.Errorf("%s: steps median=%d max=%d; want median>=45 and max==50", tc.name, med, mx)
+			}
+		})
 	}
 }
