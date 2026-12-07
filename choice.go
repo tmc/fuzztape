@@ -81,6 +81,11 @@ type choiceLog struct {
 	// T.Logf, which an execution outside a test otherwise discards. Like
 	// sites, it is for the failure report.
 	notes *[]string
+
+	// targetOps records, per T.Target label, the 0-based op index at which
+	// the label's highest score was last achieved during execution (-1 if
+	// in Init). Populated by Machine.exec when a choiceLog is attached.
+	targetOps map[string]int
 }
 
 // begin starts recording a choice. It returns the choice's offset and

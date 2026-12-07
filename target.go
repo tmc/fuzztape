@@ -52,6 +52,10 @@ func (e *execution[S]) target(label string, score float64) {
 		e.result.targets = make(map[string]float64)
 	}
 	e.result.targets[label] = score
+	if e.result.targetOps == nil {
+		e.result.targetOps = make(map[string]int)
+	}
+	e.result.targetOps[label] = e.op
 }
 
 // maxMutant bounds the length of an input a mutation produces. Mutation
@@ -113,22 +117,30 @@ type search struct {
 	// input, and climbing the climb the last input returned stepped.
 	climbs   map[string]*climb
 	climbing *climb
+
+	// opMutMask controls which op-level mutation operators are enabled,
+	// and opPool holds recent complete op byte-slices for op-level splicing.
+	opMutMask opMutKind
+	opPool    [][]byte
+	opPoolPos int
 }
 
 type scored struct {
-	data  []byte
-	log   *choiceLog
-	score float64
+	data   []byte
+	log    *choiceLog
+	score  float64
+	bestOp int // 0-based op index where score last improved, or -1
 }
 
 func newSearch(seed int64, iters int) *search {
 	return &search{
-		cases:  rand.New(rand.NewSource(seed)),
-		mut:    rand.New(rand.NewSource(seed ^ 0x5eed7a26e7)),
-		iters:  iters,
-		maxOps: 64,
-		best:   make(map[string]scored),
-		climbs: make(map[string]*climb),
+		cases:     rand.New(rand.NewSource(seed)),
+		mut:       rand.New(rand.NewSource(seed ^ 0x5eed7a26e7)),
+		iters:     iters,
+		maxOps:    64,
+		best:      make(map[string]scored),
+		climbs:    make(map[string]*climb),
+		opMutMask: defaultOpMutMask(),
 	}
 }
 
@@ -141,22 +153,32 @@ func (s *search) next() []byte {
 	if len(s.labels) > 0 && i >= s.iters/4 && s.mut.Intn(4) != 0 {
 		label := s.labels[s.turn%len(s.labels)]
 		s.turn++
+		b := s.best[label]
 		if s.mut.Intn(2) == 0 {
 			if d, ok := s.step(label); ok {
 				return d
 			}
-			if b := s.best[label]; b.log != nil {
+			if b.log != nil {
 				if d, ok := mutateChoice(s.mut, b.data, b.log); ok {
 					return d
 				}
 			}
+		} else if s.maxOps > 1 && b.log != nil && s.opMutMask != 0 && s.mut.Intn(3) != 0 {
+			if d, ok := mutateOpsNear(s.mut, b.data, b.log, s.opPool, s.opMutMask, b.bestOp); ok {
+				return d
+			}
 		}
-		return mutate(s.mut, s.best[label].data)
+		return mutate(s.mut, b.data)
 	}
 	for s.splices > 0 {
 		s.splices--
 		if d, ok := spliceSpans(s.mut, s.splice.data, s.splice.log); ok {
 			return d
+		}
+		if s.maxOps > 1 && s.opMutMask != 0 && s.randCount%4 == 0 {
+			if d, ok := mutateOps(s.mut, s.splice.data, s.splice.log, s.opPool, s.opMutMask); ok {
+				return d
+			}
 		}
 	}
 	s.random = true
@@ -190,7 +212,16 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 					bestData = bestData[:used]
 				}
 			}
-			s.best[label] = scored{data: bestData, log: log, score: v}
+			bestOp := -1
+			if log != nil && log.targetOps != nil {
+				if op, has := log.targetOps[label]; has {
+					bestOp = op
+				}
+			}
+			s.best[label] = scored{data: bestData, log: log, score: v, bestOp: bestOp}
+			if (!ok || v > b.score) && log != nil && s.maxOps > 1 && s.opMutMask&opMutSplice != 0 {
+				s.recordOps(bestData, log)
+			}
 		}
 		switch {
 		case c != nil && c.label == label:
@@ -206,6 +237,9 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 	}
 	if s.random && log != nil && s.maxOps > 1 {
 		s.adaptTapeLen(len(data), log)
+		if s.opMutMask&opMutSplice != 0 {
+			s.recordOps(data, log)
+		}
 	}
 	if s.random && log != nil && (s.maxOps > 1 || s.spliceAlways) {
 		s.splice = scored{data: data, log: log}

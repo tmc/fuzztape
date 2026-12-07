@@ -206,8 +206,10 @@ type Result struct {
 	Failure *Failure
 
 	// targets is the highest score per label the input reported with
-	// [T.Target].
-	targets map[string]float64
+	// [T.Target], and targetOps is the 0-based op index where each label
+	// last improved (-1 if in Init).
+	targets   map[string]float64
+	targetOps map[string]int
 }
 
 // hasApplied reports whether at least one op in r applied without being
@@ -538,6 +540,11 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		// An op that ended the sequence — by Fatalf or a panic — left
 		// its span open.
 		t.closeSpans(0)
+		if t.log != nil && len(e.result.targetOps) > 0 {
+			e.mu.Lock()
+			t.log.targetOps = e.result.targetOps
+			e.mu.Unlock()
+		}
 		e.mu.Lock()
 		phase, op := e.phase, e.op
 		e.phase, e.op = PhaseCleanup, len(e.result.Records)-1
@@ -647,6 +654,11 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 			reason, ok = apply(t, op, s)
 		}
 		t.closeSpans(0)
+		if t.log != nil && len(e.result.targetOps) > 0 {
+			e.mu.Lock()
+			t.log.targetOps = e.result.targetOps
+			e.mu.Unlock()
+		}
 		e.mu.Lock()
 		if !ok {
 			if !e.failed {
