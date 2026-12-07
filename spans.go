@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"slices"
+	"strings"
 )
 
 // spliceRounds is the number of span mutants [Machine.Run] tries after
@@ -57,7 +58,21 @@ func regions(log *choiceLog) [][]region {
 		if last.over {
 			continue
 		}
-		add(fmt.Sprintf("span %s %v %d", s.label, first.kind, first.bound), region{first.off, last.off + last.n})
+		r := region{first.off, last.off + last.n}
+		add(fmt.Sprintf("span %s %v %d", s.label, first.kind, first.bound), r)
+		// Also group multi-choice op-argument spans by their full choice
+		// signature so distinct ops taking the same composite type (e.g.
+		// login(token) and use(token) drawing 4 chars) can reuse values
+		// across ops.
+		if s.depth == 0 && s.end-start >= 2 && s.end-start <= 16 {
+			var sig strings.Builder
+			sig.WriteString("sig")
+			for idx := start; idx < s.end; idx++ {
+				ch := log.choices[idx]
+				fmt.Fprintf(&sig, " %d:%d", ch.kind, ch.bound)
+			}
+			add(sig.String(), r)
+		}
 	}
 	for i, c := range log.choices {
 		if c.over || c.kind == boolChoice || selector[i] {

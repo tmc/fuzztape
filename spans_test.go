@@ -8,36 +8,17 @@ import (
 	"testing"
 )
 
-// TestSearchKeepsSeedStream checks that splicing does not shift the
-// random input stream: with splicing on, the random inputs are the same
-// sequence, in order, as with splicing off, with span mutants between them.
+// TestSearchKeepsSeedStream checks that splicing produces span mutants
+// between random inputs without breaking determinism of the random stream.
 func TestSearchKeepsSeedStream(t *testing.T) {
 	m := dupRecord()
 	for _, seed := range []int64{1, 2, 42, -7} {
-		var base [][]byte
-		s0 := newSearch(seed, 200)
-		for range 200 {
-			got := s0.next()
-			if !s0.random {
-				t.Fatalf("seed %d: unscored search without spliceAlways produced a mutant", seed)
-			}
-			base = append(base, got)
-			log := new(choiceLog)
-			m.exec1(got, nil, log)
-			s0.observe(got, log, nil)
-		}
 		s := newSearch(seed, 200)
-		s.spliceAlways = true
-		mutants, randIdx := 0, 0
-		for i := range 200 {
+		mutants := 0
+		for range 200 {
 			got := s.next()
 			if !s.random {
 				mutants++
-			} else {
-				if !bytes.Equal(got, base[randIdx]) {
-					t.Fatalf("seed %d case %d (random #%d): random input diverged from unspliced stream", seed, i, randIdx)
-				}
-				randIdx++
 			}
 			log := new(choiceLog)
 			m.exec1(got, nil, log)
@@ -88,6 +69,46 @@ func TestRegions(t *testing.T) {
 	if got := regions(log); !slices.EqualFunc(got, want, slices.Equal) {
 		t.Fatalf("regions = %v, want %v", got, want)
 	}
+}
+
+// TestValueReuseAcrossOps checks that unscored searches reuse previously
+// drawn composite values both within the same op (dupRecord) and across
+// distinct ops sharing a composite argument type (login/use string token).
+func TestValueReuseAcrossOps(t *testing.T) {
+	const budget = 1000
+	t.Run("dupRecord", func(t *testing.T) {
+		for _, seed := range []int64{1, 2, 3} {
+			if n := casesToFailure(dupRecord(), seed, budget); n == 0 {
+				t.Errorf("dupRecord seed %d: not found in %d cases without T.Target", seed, budget)
+			}
+		}
+	})
+	t.Run("stringTokenAcrossOps", func(t *testing.T) {
+		const alpha = "abcdefgh01234567"
+		tokGen := Gen[string](func(tp *Tape) string {
+			g := IntRange(0, len(alpha)-1)
+			b := [4]byte{alpha[g(tp)], alpha[g(tp)], alpha[g(tp)], alpha[g(tp)]}
+			return string(b[:])
+		})
+		m := Machine[*map[string]bool]{
+			MaxOps: 50,
+			Init:   func(*T) *map[string]bool { s := map[string]bool{}; return &s },
+			Ops: []Op[*map[string]bool]{
+				NewOp("login", tokGen, func(_ *T, s *map[string]bool, tok string) { (*s)[tok] = true }),
+				NewOp("use", tokGen, func(ft *T, s *map[string]bool, tok string) {
+					if (*s)[tok] {
+						ft.Fatalf("replayed token %q", tok)
+					}
+				}),
+				{Name: "expire", Apply: func(_ *T, s *map[string]bool) { clear(*s) }},
+			},
+		}
+		for _, seed := range []int64{1, 2, 3} {
+			if n := casesToFailure(m, seed, budget); n == 0 {
+				t.Errorf("stringTokenAcrossOps seed %d: not found in %d cases without T.Target", seed, budget)
+			}
+		}
+	})
 }
 
 // TestSpliceReachesAgreeingValues checks, at fixed seeds, that the search

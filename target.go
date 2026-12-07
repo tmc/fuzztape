@@ -196,7 +196,7 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 	if s.random && log != nil && s.maxOps > 1 {
 		s.adaptTapeLen(len(data), log)
 	}
-	if s.random && log != nil && (len(s.labels) > 0 || s.spliceAlways) {
+	if s.random && log != nil {
 		s.splice = scored{data: data, log: log}
 		s.splices = spliceRounds
 	}
