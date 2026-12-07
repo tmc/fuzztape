@@ -2,12 +2,16 @@ package faults_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
+	"strings"
+	"testing"
 	"testing/fstest"
 
 	"github.com/tmc/fuzztape"
@@ -110,6 +114,102 @@ func ExampleConnOp() {
 	// read: i/o timeout
 }
 
+// ConnOp can drive a stateful Machine to find a short-read framing bug.
+// Here readFrame reads a 2-byte length-prefixed message with a single
+// Read call, assuming one Read returns a complete frame. ConnOp's
+// FailReadAfter splits the reply mid-frame with a nil error on the first
+// Read, so the client silently returns a truncated payload, and Run
+// shrinks the failure to two ops.
+func ExampleConn_shortReadFraming() {
+	encodeFrame := func(msg string) []byte {
+		b := make([]byte, 2+len(msg))
+		binary.BigEndian.PutUint16(b[:2], uint16(len(msg)))
+		copy(b[2:], msg)
+		return b
+	}
+	// Buggy client: assumes one Read returns the whole length-prefixed frame.
+	readFrame := func(c net.Conn) (string, error) {
+		buf := make([]byte, 64)
+		n, err := c.Read(buf)
+		if err != nil {
+			return "", err
+		}
+		if n < 2 {
+			return "", io.ErrUnexpectedEOF
+		}
+		want := int(binary.BigEndian.Uint16(buf[:2]))
+		body := buf[2:n]
+		if len(body) > want {
+			body = body[:want]
+		}
+		return string(body), nil
+	}
+
+	type state struct {
+		conn   *faults.Conn
+		server net.Conn
+		busy   bool
+	}
+	out := runExampleExpectFail("ConnFraming", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		fuzztape.Machine[*state]{
+			Init: func(t *fuzztape.T) *state {
+				client, server := net.Pipe()
+				s := &state{conn: faults.NewConn(client), server: server}
+				t.Cleanup(func() {
+					_ = client.Close()
+					_ = server.Close()
+				})
+				return s
+			},
+			Ops: []fuzztape.Op[*state]{
+				faults.ConnOp("fault", func(s *state) *faults.Conn { return s.conn }, io.ErrUnexpectedEOF),
+				{
+					Name: "recv",
+					When: func(s *state) bool { return !s.busy },
+					Apply: func(t *fuzztape.T, s *state) {
+						const payload = "hello world"
+						done := make(chan struct{})
+						go func() {
+							defer close(done)
+							_, _ = s.server.Write(encodeFrame(payload))
+						}()
+						got, err := readFrame(s.conn)
+						if err == nil && got == payload {
+							<-done
+							return
+						}
+						// The server may still be blocked writing the rest
+						// of the frame: stop receiving, and unblock it at the end.
+						s.busy = true
+						t.Cleanup(func() {
+							_ = s.server.Close()
+							<-done
+						})
+						if err == nil {
+							t.Fatalf("truncated frame: got %q, want %q", got, payload)
+						}
+					},
+				},
+			},
+			MaxOps: 8,
+		}.Run(t, 200)
+	}, "-fuzztape.seed=1")
+
+	// Print the shrunk failing input's ops and the failure from the draws
+	// report.
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "op ") || strings.HasPrefix(line, "failure:") {
+			fmt.Println(line)
+		}
+	}
+	// Output:
+	// op 0 fault
+	// op 1 recv (failed)
+	// failure: apply: truncated frame: got "", want "hello world"
+}
+
 // An FS wraps an fs.FS. Here an Open fails once, and then a read is
 // cut short.
 func ExampleFS() {
@@ -150,4 +250,34 @@ func ExampleFSOp() {
 	m.Exec([]byte{0, 0, 0, 1})
 	// Output:
 	// load: "" permission denied
+}
+
+func runExampleExpectFail(name string, f func(*testing.T), args ...string) string {
+	if exampleT != nil {
+		f(exampleT)
+		return ""
+	}
+	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestDocExample$", "-test.v"}, args...)...)
+	cmd.Env = append(os.Environ(), "FUZZTAPE_EXAMPLE="+name)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		panic(fmt.Sprintf("example %s unexpectedly passed:\n%s", name, out))
+	}
+	return string(out)
+}
+
+var exampleT *testing.T
+
+var docExamples = map[string]func(){
+	"ConnFraming": ExampleConn_shortReadFraming,
+}
+
+func TestDocExample(t *testing.T) {
+	f := docExamples[os.Getenv("FUZZTAPE_EXAMPLE")]
+	if f == nil {
+		t.Skip("runs an example's body in a child process")
+	}
+	exampleT = t
+	defer func() { exampleT = nil }()
+	f()
 }
