@@ -59,12 +59,12 @@ func ExampleFloat64() {
 	// NaN
 }
 
-// Int64 skews toward the boundaries of fixed-width arithmetic. A
-// selector byte of 0x40 draws MinInt64 and 0x20 draws -1: together,
-// the one division that overflows.
+// Int64 skews toward the boundaries of fixed-width arithmetic. Each
+// draw reads a selector byte and an 8-byte payload: 0xa0 draws MinInt64
+// and 0x80 draws -1: together, the one division that overflows.
 func ExampleInt64() {
 	g := fuzztape.Int64()
-	tape := fuzztape.New([]byte{0x40, 0x20})
+	tape := fuzztape.New([]byte{0xa0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80})
 	x, y := g(tape), g(tape)
 	fmt.Println(x, y, x/y)
 	// Output:
@@ -75,7 +75,7 @@ func ExampleInt64() {
 // is where Go yields 0 and C is undefined.
 func ExampleUint64() {
 	g := fuzztape.Uint64()
-	n := g(fuzztape.New([]byte{0x81}))
+	n := g(fuzztape.New([]byte{0xe1}))
 	fmt.Println(n, uint64(1)<<n)
 	// Output:
 	// 64 0
@@ -141,10 +141,11 @@ func ExampleMachine_Exec() {
 	// check after op 1: counter reached 2
 }
 
-// Span marks the boundary of each step inside a single op that runs its
-// own loop, so shrinking can delete whole unused steps instead of only
-// editing bytes within the op.
-func ExampleT_Span() {
+// Span marks the boundary of each step inside a hand-written generator
+// or single-op loop, so shrinking can delete whole unused steps instead
+// of only editing bytes within the op. Because [T] embeds [*Tape], Span
+// is available on both.
+func ExampleTape_Span() {
 	m := fuzztape.Machine[struct{}]{
 		Init: func(*fuzztape.T) struct{} { return struct{}{} },
 		Ops: []fuzztape.Op[struct{}]{

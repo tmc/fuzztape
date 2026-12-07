@@ -23,7 +23,9 @@ func Const[V any](v V) Gen[V] {
 	return func(*Tape) V { return v }
 }
 
-// IntRange returns a generator of integers in [lo, hi].
+// IntRange returns a generator of integers in [lo, hi]. A zero tape
+// yields 0 when lo <= 0 <= hi, or the bound nearer zero otherwise,
+// which is also where shrinking moves.
 //
 // It panics if hi < lo, or if the range holds more than [math.MaxInt]
 // values — [Tape.IntN] draws from a count, and a range that wide has no
@@ -37,8 +39,20 @@ func IntRange(lo, hi int) Gen[int] {
 	if uint64(hi)-uint64(lo) >= math.MaxInt {
 		panic("fuzztape: IntRange called with a range wider than MaxInt values")
 	}
-	n := hi - lo + 1
-	return func(t *Tape) int { return lo + t.IntN(n) }
+	if lo >= 0 {
+		n := hi - lo + 1
+		return func(t *Tape) int { return lo + t.IntN(n) }
+	}
+	if hi <= 0 {
+		n := hi - lo + 1
+		return func(t *Tape) int { return hi - t.IntN(n) }
+	}
+	return func(t *Tape) int {
+		if t.Bool() {
+			return -1 - t.IntN(-lo)
+		}
+		return t.IntN(hi + 1)
+	}
 }
 
 // OneOf returns a generator that defers to one of gens.
@@ -197,10 +211,14 @@ func Float32() Gen[float32] {
 func StringASCII(max int) Gen[string] {
 	n := lengths("StringASCII", max)
 	return func(t *Tape) string {
+		t.startSpan("StringASCII")
 		b := make([]byte, t.IntN(n))
 		for i := range b {
+			t.startSpan("char")
 			b[i] = ' ' + t.Byte()%('~'-' '+1)
+			t.endSpan()
 		}
+		t.endSpan()
 		return string(b)
 	}
 }
@@ -219,10 +237,14 @@ func StringASCII(max int) Gen[string] {
 func StringUTF8(max int) Gen[string] {
 	n := lengths("StringUTF8", max)
 	return func(t *Tape) string {
+		t.startSpan("StringUTF8")
 		var b strings.Builder
 		for range t.IntN(n) {
+			t.startSpan("rune")
 			b.WriteRune(utf8Rune(t))
+			t.endSpan()
 		}
+		t.endSpan()
 		return b.String()
 	}
 }
@@ -305,14 +327,16 @@ func Int32() Gen[int32] {
 // 65 — the shift counts where languages disagree), and powers of two,
 // positive and negative, with their ±1 neighbors. A zero tape yields 0.
 //
-// One selector byte decides, in sixteen buckets of 16 values. Five
-// buckets in eight hold a boundary: 0, 1, -1 (two buckets), MinInt64
-// (two buckets), MaxInt64, MinInt64+1 or MaxInt64-1, the width family,
-// and the powers of two, which read one more byte for the exponent.
-// The other six hold a uniform value, read from the next 8 bytes
-// little-endian. -1 and MinInt64 get double weight because the one
-// division that overflows needs both at once: the ordered pair
-// (MinInt64, -1) comes up about once in 64 pairs.
+// One selector byte and one uint64 value are always drawn so every
+// branch has the same choice count, letting the choice shrinker move
+// from boundary buckets into the direct value buckets and binary-search
+// toward zero. Six buckets in sixteen hold direct values (split evenly
+// between non-negative and negative for signed types), and the other
+// ten hold boundaries: 0, 1, -1 (two buckets), MinInt64 (two buckets),
+// MaxInt64, MinInt64+1 or MaxInt64-1, the width family, and powers of
+// two. -1 and MinInt64 get double weight because the one division that
+// overflows needs both at once: the ordered pair (MinInt64, -1) comes
+// up about once in 64 pairs.
 //
 // The fixed-width generators consume only their own bytes, so adding
 // them changed how no other generator decodes.
@@ -350,44 +374,54 @@ func Uint64() Gen[uint64] {
 }
 
 // fixed draws the bit pattern of a bits-wide integer, as documented at
-// [Int64]. The result is masked to bits, so converting it to the
-// signed or unsigned type of that width yields the intended value.
+// [Int64]. Every branch draws exactly two choices (selector byte and
+// uint64 payload), with direct-magnitude buckets first so the choice
+// shrinker moves failures toward zero rather than stopping at MaxInt.
 func fixed(t *Tape, bits int, signed bool) uint64 {
 	mask := uint64(math.MaxUint64) >> (64 - bits)
 	top := uint64(1) << (bits - 1) // MinInt's pattern
 	b := t.Byte()
+	raw := t.Uint64()
 	v := b & 15 // chooses within a bucket
 	var u uint64
 	switch b >> 4 {
-	case 0:
-		u = 0
-	case 1:
-		u = 1
-	case 2, 3:
-		u = mask // -1, or MaxUint
-	case 4, 5:
-		u = top // MinInt, or MaxInt+1
+	case 0, 1, 2:
+		if signed {
+			u = raw & (top - 1) // [0, MaxInt]
+		} else {
+			u = raw & mask
+		}
+	case 3, 4, 5:
+		if signed {
+			u = -(raw & (top - 1)) - 1 // [-1, MinInt]
+		} else {
+			u = raw & mask
+		}
 	case 6:
-		u = top - 1 // MaxInt
+		u = 0
 	case 7:
+		u = 1
+	case 8, 9:
+		u = mask // -1, or MaxUint
+	case 10, 11:
+		u = top // MinInt, or MaxInt+1
+	case 12:
+		u = top - 1 // MaxInt
+	case 13:
 		if signed {
 			u = []uint64{top + 1, top - 2}[v%2] // MinInt+1, MaxInt-1
 		} else {
 			u = []uint64{mask - 1, 2}[v%2]
 		}
-	case 8:
+	case 14:
 		u = uint64(bits) - 1 + uint64(v%3) // width-1, width, width+1
-	case 9:
-		p := uint64(1) << (t.Byte() % byte(bits))
+	case 15:
+		p := uint64(1) << (raw % uint64(bits))
 		n := 3
 		if signed {
 			n = 6
 		}
 		u = []uint64{p, p - 1, p + 1, -p, -p + 1, -p - 1}[int(v)%n]
-	default:
-		for i := range bits / 8 {
-			u |= uint64(t.Byte()) << (8 * i)
-		}
 	}
 	return u & mask
 }
