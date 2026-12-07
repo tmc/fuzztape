@@ -358,3 +358,22 @@ func TestSearchMultiStepLength(t *testing.T) {
 		})
 	}
 }
+
+// TestTargetedStatefulChoiceMutate checks that targeted search reliably solves
+// a 4-op zero-arg stateful machine (MaxOps=50) using choice-aligned mutation
+// and trimmed best-input tapes instead of corrupting 9-byte IntN framing.
+func TestTargetedStatefulChoiceMutate(t *testing.T) {
+	m := retryBug(15).machine(armOn)
+	m.MaxOps = 50
+	const budget, seeds = 3000, 8
+	found := 0
+	for seed := int64(1); seed <= seeds; seed++ {
+		if casesToFailure(m, seed, budget) > 0 {
+			found++
+		}
+	}
+	t.Logf("retry>15 (MaxOps=50): found %d/%d in %d cases", found, seeds, budget)
+	if found < 7 {
+		t.Fatalf("retry>15 (MaxOps=50): found %d/%d seeds in %d cases; want >= 7", found, seeds, budget)
+	}
+}

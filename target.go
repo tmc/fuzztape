@@ -145,6 +145,11 @@ func (s *search) next() []byte {
 			if d, ok := s.step(label); ok {
 				return d
 			}
+			if b := s.best[label]; b.log != nil {
+				if d, ok := mutateChoice(s.mut, b.data, b.log); ok {
+					return d
+				}
+			}
 		}
 		return mutate(s.mut, s.best[label].data)
 	}
@@ -179,7 +184,13 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 			s.labels = slices.Insert(s.labels, i, label)
 		}
 		if !ok || v >= b.score {
-			s.best[label] = scored{data: data, log: log, score: v}
+			bestData := data
+			if log != nil {
+				if used := log.consumed(); used > 0 && used < len(bestData) {
+					bestData = bestData[:used]
+				}
+			}
+			s.best[label] = scored{data: bestData, log: log, score: v}
 		}
 		switch {
 		case c != nil && c.label == label:
@@ -386,6 +397,69 @@ func hunt(s *search, iters int, run func(i int, data []byte) (scores map[string]
 			return
 		}
 	}
+}
+
+// mutateChoice rewrites one logged choice in data to a different valid value
+// using its self-delimiting encoding, preserving every other choice's framing.
+func mutateChoice(rng *rand.Rand, data []byte, log *choiceLog) ([]byte, bool) {
+	if log == nil || len(log.choices) == 0 {
+		return nil, false
+	}
+	var editable []choice
+	for _, c := range log.choices {
+		if c.over || c.n == 0 || c.off+c.n > len(data) {
+			continue
+		}
+		switch c.kind {
+		case intNChoice:
+			if c.bound > 1 {
+				editable = append(editable, c)
+			}
+		case boolChoice, byteChoice:
+			editable = append(editable, c)
+		}
+	}
+	if len(editable) == 0 {
+		return nil, false
+	}
+	c := editable[rng.Intn(len(editable))]
+	var v uint64
+	switch c.kind {
+	case boolChoice:
+		v = 1 - c.value
+	case byteChoice:
+		v = uint64(rng.Intn(255))
+		if v >= c.value {
+			v++
+		}
+	case intNChoice:
+		if c.bound <= 256 {
+			v = uint64(rng.Intn(int(c.bound - 1)))
+			if v >= c.value {
+				v++
+			}
+		} else {
+			delta := uint64(1 + rng.Intn(16))
+			if rng.Intn(2) == 0 && c.value >= delta {
+				v = c.value - delta
+			} else if c.value+delta < c.bound {
+				v = c.value + delta
+			} else if c.value >= delta {
+				v = c.value - delta
+			} else {
+				v = uint64(rng.Int63n(int64(c.bound)))
+			}
+		}
+	}
+	enc, ok := encodeChoice(c, v)
+	if !ok {
+		return nil, false
+	}
+	out := slices.Concat(data[:c.off], enc, data[c.off+c.n:])
+	if len(out) > maxMutant {
+		out = out[:maxMutant]
+	}
+	return out, true
 }
 
 // mutate returns a copy of data with one to four byte-level edits. The
