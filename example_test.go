@@ -3,6 +3,7 @@ package fuzztape_test
 import (
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/tmc/fuzztape"
 )
@@ -164,4 +165,57 @@ func ExampleTape_Span() {
 	fmt.Println("splits:", result.Splits)
 	// Output:
 	// splits: [0 4]
+}
+
+// Hand-written struct, recursive, and optional generators use Tape.Span
+// directly so the shrinker can delete or simplify individual fields and
+// subtrees without reflection.
+func ExampleTape_Span_recipes() {
+	// Optional *int: zero tape yields nil.
+	optInt := func(t *fuzztape.Tape) *int {
+		if !t.Bool() {
+			return nil
+		}
+		v := fuzztape.IntRange(0, 100)(t)
+		return &v
+	}
+
+	// Struct built field by field with a span around each optional/variable field.
+	type item struct {
+		Name string
+		Tag  *int
+	}
+	genItem := func(t *fuzztape.Tape) item {
+		var it item
+		t.Span("Name", func() { it.Name = fuzztape.StringASCII(8)(t) })
+		t.Span("Tag", func() { it.Tag = optInt(t) })
+		return it
+	}
+
+	// Recursive expression tree: zero tape terminates at a leaf.
+	var genExpr func(t *fuzztape.Tape, depth int) string
+	genExpr = func(t *fuzztape.Tape, depth int) string {
+		if depth == 0 || t.IntN(3) == 0 {
+			return strconv.Itoa(t.IntN(10))
+		}
+		var left, right string
+		t.Span("left", func() { left = genExpr(t, depth-1) })
+		t.Span("right", func() { right = genExpr(t, depth-1) })
+		return "(" + left + "+" + right + ")"
+	}
+
+	// Date built from time.Date and Pick over zones.
+	zones := []*time.Location{time.UTC, time.FixedZone("EST", -5*3600)}
+	genDate := func(t *fuzztape.Tape) time.Time {
+		year := fuzztape.IntRange(2020, 2030)(t)
+		month := time.Month(fuzztape.IntRange(1, 12)(t))
+		day := fuzztape.IntRange(1, 28)(t)
+		loc := fuzztape.Pick(t, zones)
+		return time.Date(year, month, day, 0, 0, 0, 0, loc)
+	}
+
+	it := genItem(fuzztape.New(nil))
+	fmt.Printf("item=%q tag=%v expr=%s date=%s\n", it.Name, it.Tag, genExpr(fuzztape.New(nil), 3), genDate(fuzztape.New(nil)).Format(time.RFC3339))
+	// Output:
+	// item="" tag=<nil> expr=0 date=2020-01-01T00:00:00Z
 }
