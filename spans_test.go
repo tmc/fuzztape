@@ -284,3 +284,68 @@ func TestRegionsDecodeAlike(t *testing.T) {
 		}
 	}
 }
+
+func TestTSpanShrinksToExactStepCount(t *testing.T) {
+	var lastSteps int
+	m := Machine[struct{}]{
+		Init: func(*T) struct{} { return struct{}{} },
+		Ops: []Op[struct{}]{
+			{Name: "nested", Apply: func(ft *T, _ struct{}) {
+				open, locked, bal, steps := false, false, 0, 0
+				for range 20 {
+					if ft.Done() {
+						break
+					}
+					ft.Span("step", func() {
+						steps++
+						lastSteps = steps
+						switch ft.IntN(3) {
+						case 0:
+							open = true
+						case 1:
+							if !open {
+								return
+							}
+							amt := 1 + ft.IntN(20)
+							bal += amt
+							if locked && bal >= 15 {
+								ft.Fatalf("locked deposit bal=%d", bal)
+							}
+						case 2:
+							if open && bal >= 10 {
+								locked = true
+							}
+						}
+					})
+				}
+			}},
+		},
+		MaxOps: 1,
+	}
+	// Prefix with 5 redundant open steps and 2 redundant middle open steps
+	// around the 4 required steps: open, deposit(10), lock, deposit(5).
+	raw := []byte{
+		0,             // op 0
+		0, 0, 0, 0, 0, // 5 redundant leading open steps
+		0,                            // step 1: open
+		0,                            // redundant open
+		1, 4, 9, 0, 0, 0, 0, 0, 0, 0, // step 2: deposit(10)
+		0,                            // redundant open
+		2,                            // step 3: lock
+		1, 4, 4, 0, 0, 0, 0, 0, 0, 0, // step 4: deposit(5) -> bal=15
+	}
+	res := m.Exec(raw)
+	if res.Failure == nil {
+		t.Fatalf("expected raw input to fail")
+	}
+	if lastSteps != 11 {
+		t.Fatalf("raw steps = %d, want 11", lastSteps)
+	}
+	shrunk, _ := m.shrink(t, raw, res.Failure, nil)
+	if m.Exec(shrunk).Failure == nil {
+		t.Fatalf("shrunk input %x no longer fails", shrunk)
+	}
+	if lastSteps != 4 {
+		t.Fatalf("shrunk steps = %d, want exact 4 (raw=%d bytes, shrunk=%d bytes: %x)", lastSteps, len(raw), len(shrunk), shrunk)
+	}
+}

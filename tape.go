@@ -22,6 +22,29 @@ type Tape struct {
 	// log, when non-nil, records every decision decoded from the tape.
 	// Decoding is identical with it set or not; see choiceLog.
 	log *choiceLog
+
+	// splits, when non-nil, records byte offsets opened by Span so the
+	// byte shrinker can delete whole spans as well as whole ops.
+	splits *[]int
+}
+
+// Span groups the tape choices drawn during fn under label name and
+// records the span's starting byte offset for shrinking.
+//
+// Hand-written [Gen] functions, nested stateful loops, and composite
+// generators can wrap each step or element in Span so the choice and
+// byte shrinkers can delete whole unnecessary or rejected chunks.
+func (t *Tape) Span(name string, fn func()) {
+	if t.splits != nil {
+		pos := t.Pos()
+		if len(*t.splits) == 0 || (*t.splits)[len(*t.splits)-1] != pos {
+			*t.splits = append(*t.splits, pos)
+		}
+	}
+	d := t.depth()
+	t.startSpan(name)
+	defer t.closeSpans(d)
+	fn()
 }
 
 // New returns a Tape reading data.

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/trace"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -227,7 +228,7 @@ func (m Machine[S]) Exec(data []byte) Result {
 		}}
 	}
 	var splits []int
-	res := m.exec1(data, &splits, nil)
+	res := m.executeTape(New(data), &splits, nil, nil, "")
 	res.Splits = splits
 	return res
 }
@@ -249,8 +250,8 @@ func inBubble() (ok bool) {
 }
 
 // exec1 runs one input outside a test, recording tape offsets in splits if it
-// is non-nil and the choices it decodes in log if that is. It is Exec's body
-// and the failure oracle shrink uses for an unbubbled machine.
+// is non-nil and the choices it decodes in log if that is. It is the
+// failure oracle shrink uses for an unbubbled machine.
 func (m Machine[S]) exec1(data []byte, splits *[]int, log *choiceLog) Result {
 	return m.execute(data, splits, nil, log, "")
 }
@@ -258,6 +259,27 @@ func (m Machine[S]) exec1(data []byte, splits *[]int, log *choiceLog) Result {
 // execute is exec1 that also counts the input in h, if h is non-nil, and
 // gives the ops' [T.Name] name.
 func (m Machine[S]) execute(data []byte, splits *[]int, h *health, log *choiceLog, name string) Result {
+	tape := New(data)
+	if splits == nil {
+		return m.executeTape(tape, nil, h, log, name)
+	}
+	// Only the reducer requests cuts within an op. Public callers
+	// collect op offsets directly from executeTape.
+	var spans []int
+	tape.splits = &spans
+	result := m.executeTape(tape, splits, h, log, name)
+	ops := *splits
+
+	if len(spans) != 0 {
+		ops = append(ops, spans...)
+		slices.Sort(ops)
+		ops = slices.Compact(ops)
+	}
+	*splits = ops
+	return result
+}
+
+func (m Machine[S]) executeTape(tape *Tape, splits *[]int, h *health, log *choiceLog, name string) Result {
 	var result Result
 	r := &execReporter{name: name}
 	if log != nil {
@@ -265,7 +287,6 @@ func (m Machine[S]) execute(data []byte, splits *[]int, h *health, log *choiceLo
 	}
 	e := &execution[S]{reporter: r, result: &result, phase: PhaseInit, op: -1, health: h}
 	defer r.removeDirs()
-	tape := New(data)
 	tape.log = log
 	m.exec(&T{Tape: tape, report: e}, e, splits)
 	return result

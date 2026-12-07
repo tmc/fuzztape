@@ -140,3 +140,27 @@ func ExampleMachine_Exec() {
 	// 3 ops
 	// check after op 1: counter reached 2
 }
+
+// Span marks the boundary of each step inside a single op that runs its
+// own loop, so shrinking can delete whole unused steps instead of only
+// editing bytes within the op.
+func ExampleT_Span() {
+	m := fuzztape.Machine[struct{}]{
+		Init: func(*fuzztape.T) struct{} { return struct{}{} },
+		Ops: []fuzztape.Op[struct{}]{
+			{Name: "loop", Apply: func(t *fuzztape.T, _ struct{}) {
+				for !t.Done() {
+					t.Span("step", func() {
+						_ = t.IntN(4)
+					})
+				}
+			}},
+		},
+		MaxOps: 1,
+	}
+	result := m.Exec([]byte{0, 1, 2, 3})
+	// Span groups draws for shrinking. The public offsets still delimit one op.
+	fmt.Println("splits:", result.Splits)
+	// Output:
+	// splits: [0 4]
+}
