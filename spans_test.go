@@ -373,3 +373,69 @@ func TestTSpanShrinksToExactStepCount(t *testing.T) {
 		t.Fatalf("shrunk steps = %d, want exact 4 (raw=%d bytes, shrunk=%d bytes: %x)", lastSteps, len(raw), len(shrunk), shrunk)
 	}
 }
+
+// TestNoSpliceRejectedOrStateless checks that span splicing is skipped for
+// stateless (MaxOps == 1) machines and for rejected cases where no op applied.
+func TestNoSpliceRejectedOrStateless(t *testing.T) {
+	t.Run("stateless-maxops1", func(t *testing.T) {
+		g := IntRange(0, 1000)
+		m := Machine[struct{}]{
+			MaxOps: 1,
+			Init:   func(*T) struct{} { return struct{}{} },
+			Ops: []Op[struct{}]{{
+				Name: "prop",
+				Apply: func(ft *T, _ struct{}) {
+					_, _, _ = g(ft.Tape), g(ft.Tape), g(ft.Tape)
+				},
+			}},
+		}
+		s := newSearch(1, 100)
+		s.maxOps = m.MaxOps
+		mutants := 0
+		hunt(s, 100, func(_ int, data []byte) (map[string]float64, *choiceLog, bool, bool) {
+			if !s.random {
+				mutants++
+			}
+			log := new(choiceLog)
+			r := m.exec1(data, nil, log)
+			if !r.hasApplied() {
+				log = nil
+			}
+			return r.targets, log, true, true
+		})
+		if mutants > 0 {
+			t.Fatalf("MaxOps=1 stateless machine produced %d span mutants; want 0", mutants)
+		}
+	})
+	t.Run("rejected-stateful", func(t *testing.T) {
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chdir(origWD) }()
+		dups := 0
+		m := Machine[struct{}]{
+			Name:   "test_nosplice_rejected",
+			MaxOps: 10,
+			Health: Health{MaxRejected: -1, MaxRejectedOps: -1, MaxOverrun: -1, AllowUnapplied: []string{"reject"}},
+			Init:   func(*T) struct{} { return struct{}{} },
+			Ops: []Op[struct{}]{{
+				Name: "reject",
+				Apply: func(ft *T, _ struct{}) {
+					a, b := ft.Uint64(), ft.Uint64()
+					if a != 0 && a == b {
+						dups++
+					}
+					ft.Rejectf("always rejected")
+				},
+			}},
+		}
+		m.Run(t, 100)
+		if dups > 0 {
+			t.Fatalf("rejected stateful cases saw %d spliced duplicate Uint64 pairs; want 0", dups)
+		}
+	})
+}

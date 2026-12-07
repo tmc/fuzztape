@@ -168,6 +168,9 @@ func casesToFailureIn[S any](m Machine[S], s *search, budget int) int {
 			failed = i + 1
 			return nil, log, false, false
 		}
+		if !r.hasApplied() {
+			log = nil
+		}
 		return r.targets, log, true, true
 	})
 	return failed

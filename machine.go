@@ -335,6 +335,9 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 				t.Logf("fuzztape: %s fails differently from the %d failure(s) before it", name, len(fs.found)-1)
 				m.reportFailure(t, d, r.Failure, w)
 			}
+			if r.Failure == nil && !r.hasApplied() {
+				log = nil
+			}
 			return r.targets, log, r.Failure == nil, fs.more()
 		}
 		log := new(choiceLog)
@@ -358,6 +361,9 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			ok = r.Failure == nil
 		}
 		if ok {
+			if !r.hasApplied() {
+				log = nil
+			}
 			return r.targets, log, true, !h.stop(m.Health, iters)
 		}
 		fs.add(t, r.Failure)

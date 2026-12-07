@@ -210,6 +210,18 @@ type Result struct {
 	targets map[string]float64
 }
 
+// hasApplied reports whether at least one op in r applied without being
+// rejected or failing. A passing case with no applied op was rejected
+// (every selected op called Rejectf) or empty.
+func (r Result) hasApplied() bool {
+	for _, rec := range r.Records {
+		if rec.Outcome == Applied {
+			return true
+		}
+	}
+	return false
+}
+
 // Exec runs data against a fresh system and returns its decoded history,
 // op tape offsets, and first failure. It does not require a testing.T.
 //
