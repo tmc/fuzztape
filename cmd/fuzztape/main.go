@@ -5,6 +5,7 @@
 //	fuzztape list [-tags list] [dir]
 //	fuzztape run [-tags list] [-time d] [-v] [dir]
 //	fuzztape matrix [-tags list] [dir]
+//	fuzztape test [go test flags] [packages]
 //
 // The go command fuzzes exactly one target, in one package, per
 // invocation: -fuzz takes a regular expression matched against the
@@ -56,6 +57,16 @@
 //
 // Cache $GOCACHE/fuzz between runs, keyed per target. An uncached
 // nightly fuzzer restarts from nothing every night.
+//
+// Test runs go test with its arguments, compiled for coverage-guided
+// Machine.Run. It instruments the current module's packages, test
+// packages included, with -gcflags=<module>/...=-d=libfuzzer, and no
+// others: not the standard library, whose counters are noise, and not
+// fuzztape, whose search must not chase its own coverage. Where the
+// toolchain's internal/fuzz/trace.go is one it knows, it also writes an
+// -overlay that sends the comparisons the build traces to fuzztape,
+// which then rewrites the choices whose values a comparison saw; it
+// says why when it cannot. It prints the go command before running it.
 package main
 
 import (
@@ -75,6 +86,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/tmc/fuzztape/internal/cmpoverlay"
 )
 
 func main() {
@@ -85,6 +98,9 @@ func main() {
 		usage()
 	}
 	cmd, args := os.Args[1], os.Args[2:]
+	if cmd == "test" {
+		os.Exit(guidedTest(args))
+	}
 	switch cmd {
 	case "list", "matrix", "run":
 	default:
@@ -169,6 +185,7 @@ func usage() {
 	fuzztape list [-tags list] [dir]
 	fuzztape run [-tags list] [-time d] [-v] [dir]
 	fuzztape matrix [-tags list] [dir]
+	fuzztape test [go test flags] [packages]
 `)
 	os.Exit(2)
 }
@@ -451,4 +468,70 @@ func run(dir string, targets []target, fuzztime time.Duration, verbose bool, tag
 		fmt.Fprintf(os.Stderr, "\t%-6s %s %s (%v)\n", status, r.Pkg, r.Name, r.dur)
 	}
 	return ok
+}
+
+// fuzztapeModule is this module's path.
+const fuzztapeModule = "github.com/tmc/fuzztape"
+
+// enginePackages are the packages fuzztape's search is built from, which
+// are never instrumented for guidance. They matter only in fuzztape's
+// own module: another module's pattern does not match them.
+var enginePackages = []string{fuzztapeModule, fuzztapeModule + "/internal/fuzzfile"}
+
+// guidedTest runs go test with args, built for coverage guidance, and
+// returns its exit code.
+func guidedTest(args []string) int {
+	out, err := exec.Command("go", "list", "-m").Output()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fuzztape: go list -m: %v\n", err)
+		return 1
+	}
+	module := strings.TrimSpace(string(out))
+	env, err := exec.Command("go", "env", "GOROOT", "GOMODCACHE").Output()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fuzztape: go env: %v\n", err)
+		return 1
+	}
+	goroot, gomodcache, _ := strings.Cut(strings.TrimSpace(string(env)), "\n")
+	dir, err := os.MkdirTemp("", "fuzztape-overlay")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fuzztape: %v\n", err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	overlay, err := cmpoverlay.Write(dir, goroot, gomodcache)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fuzztape: no comparison guidance: %v\n", err)
+	}
+
+	goArgs := guidedTestArgs(module, overlay, args)
+	fmt.Fprintf(os.Stderr, "fuzztape: go %s\n", strings.Join(goArgs, " "))
+	cmd := exec.Command("go", goArgs...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		if e, ok := err.(*exec.ExitError); ok {
+			return e.ExitCode()
+		}
+		fmt.Fprintf(os.Stderr, "fuzztape: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// guidedTestArgs returns the go command arguments that run go test with
+// args, instrumenting module's packages and, if overlay is not empty,
+// routing comparisons through it. In fuzztape's own module the engine
+// packages stay uninstrumented: a later -gcflags wins for the packages
+// it matches.
+func guidedTestArgs(module, overlay string, args []string) []string {
+	a := []string{"test", "-gcflags=" + module + "/...=-d=libfuzzer"}
+	if module == fuzztapeModule {
+		for _, p := range enginePackages {
+			a = append(a, "-gcflags="+p+"=")
+		}
+	}
+	if overlay != "" {
+		a = append(a, "-overlay="+overlay)
+	}
+	return append(a, args...)
 }

@@ -53,7 +53,10 @@ type guide struct {
 	cover    float64 // the last testing.Coverage
 
 	rng    *rand.Rand
-	corpus []scored // passing inputs that reached new code, in order
+	corpus []scored  // passing inputs that reached new code, in order
+	queue  [][]byte  // comparison mutants, waiting their turn in next
+	cmp    *cmpGuide // nil unless the comparison overlay is linked
+	turns  int       // calls to next
 
 	cases    int // cases observed
 	admitted int // cases kept for reaching new code
@@ -99,7 +102,12 @@ func newGuide(seed int64, exec func([]byte)) (g *guide, why string) {
 	g.counters = counters
 	g.seen = make([]byte, len(counters))
 	g.flaky = make([]byte, len(counters))
+	g.cmp = &cmpGuide{seen: make(map[uint64]bool)}
 	g.calibrate(exec)
+	if g.cmp.recorded == 0 {
+		// No comparison reached the hooks: the build has no overlay.
+		g.cmp = nil
+	}
 	return g, ""
 }
 
@@ -132,6 +140,7 @@ func (g *guide) calibrate(exec func([]byte)) {
 		g.begin()
 		exec(slices.Clone(data))
 		runs[i] = slices.Clone(g.read())
+		g.cmp.mutants(nil, nil, stopCmp(), false)
 	}
 	for i := range g.counters {
 		if (runs[1][i] == 0) != (runs[2][i] == 0) {
@@ -148,6 +157,9 @@ func (g *guide) calibrate(exec func([]byte)) {
 func (g *guide) begin() {
 	if g.counters != nil {
 		clear(g.counters)
+	}
+	if g.cmp != nil {
+		startCmp()
 	}
 }
 
@@ -176,6 +188,10 @@ func (g *guide) novel(counters []byte) int {
 // and passed if ok. A failing input is not read: Run is about to shrink
 // it, and the counters guide only the search.
 func (g *guide) end(data []byte, log *choiceLog, ok bool) {
+	var tr cmpTrace
+	if g.cmp != nil {
+		tr = stopCmp()
+	}
 	if !ok {
 		return
 	}
@@ -190,6 +206,16 @@ func (g *guide) end(data []byte, log *choiceLog, ok bool) {
 		g.cover = max(g.cover, c)
 	} else {
 		fresh = g.novel(g.read()) > 0
+	}
+	if g.cmp != nil {
+		var m [][]byte
+		m, fresh = g.cmp.mutants(data, log, tr, fresh)
+		if fresh {
+			g.queue = append(m, g.queue...)
+		} else {
+			g.queue = append(g.queue, m...)
+		}
+		g.queue = g.queue[:min(len(g.queue), 4*maxCmpMutants)]
 	}
 	if !fresh {
 		return
@@ -210,11 +236,24 @@ func (g *guide) end(data []byte, log *choiceLog, ok bool) {
 
 const maxGuideCorpus = 256
 
+// cmpShare bounds the comparison mutants' share of the guide's inputs:
+// next serves one on at most one call in cmpShare. Every passing case can
+// queue more of them, so without a bound they would take every case.
+const cmpShare = 4
+
 // next returns an input derived from one that reached new code, or false
-// to let the search draw one of its own. Half the time it returns a
-// mutant of a kept input, favoring recent ones, which reached the
+// to let the search draw one of its own: on one call in cmpShare, a
+// queued comparison mutant if there is one, and otherwise, half the time,
+// a mutant of a kept input, favoring recent ones, which reached the
 // deepest states so far.
 func (g *guide) next() ([]byte, bool) {
+	turn := g.turns
+	g.turns++
+	if len(g.queue) > 0 && turn%cmpShare == 0 {
+		d := g.queue[0]
+		g.queue = g.queue[1:]
+		return d, true
+	}
 	if len(g.corpus) == 0 || g.rng.Intn(2) == 0 {
 		return nil, false
 	}
@@ -270,6 +309,9 @@ func (g *guide) String() string {
 	} else {
 		fmt.Fprintf(&b, "sancov %d edges, %s", len(g.counters), runtime.Version())
 	}
+	if g.cmp != nil {
+		b.WriteString(", comparisons")
+	}
 	return b.String()
 }
 
@@ -283,19 +325,30 @@ func (g *guide) census() string {
 	if g.counters == nil {
 		return s + fmt.Sprintf("; statement coverage %.1f%%", 100*g.cover)
 	}
-	return s + fmt.Sprintf("; %d of %d edges seen, %d masked as flaky (%.1f%%)", g.edges, len(g.counters), g.masked, 100*float64(g.masked)/float64(len(g.counters)))
+	s += fmt.Sprintf("; %d of %d edges seen, %d masked as flaky (%.1f%%)", g.edges, len(g.counters), g.masked, 100*float64(g.masked)/float64(len(g.counters)))
+	if g.cmp != nil {
+		s += fmt.Sprintf("; %d comparison mutants", g.cmp.made)
+	}
+	return s
 }
 
-// rerun returns the go test command that reruns the guided search for
-// name and seed: it must rebuild with the same flags, or it runs a
-// different search.
+// rerun returns the command that reruns the guided search for name and
+// seed: it must rebuild with the same flags, or it runs a different
+// search. A build with comparisons had an -overlay, which build
+// information does not record, so its rerun is fuzztape test, which
+// writes the overlay again. Build information records only the last
+// -gcflags flag, so a build given several may not know its own.
 func (g *guide) rerun(name string, seed int64) string {
 	cmd := rerun(name, seed)
-	flag := "-cover"
-	if g.counters != nil {
-		flag = "-gcflags='" + g.gcflags + "'"
+	switch {
+	case g.counters == nil:
+		return strings.Replace(cmd, "go test ", "go test -cover ", 1)
+	case g.cmp != nil:
+		return strings.Replace(cmd, "go test ", "fuzztape test ", 1)
+	case g.gcflags == "":
+		return strings.Replace(cmd, "go test ", "go test -gcflags=<as built> ", 1)
 	}
-	return strings.Replace(cmd, "go test ", "go test "+flag+" ", 1)
+	return strings.Replace(cmd, "go test ", "go test -gcflags='"+g.gcflags+"' ", 1)
 }
 
 // guidanceRequested reports whether the binary was compiled with

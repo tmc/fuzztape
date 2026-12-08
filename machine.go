@@ -312,6 +312,11 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 // guided, and logs a census of what guidance did; it logs why not when
 // the build asked for guidance and did not get it, and when another
 // guided Run in the process holds the counters, which are process-wide.
+// Built also with the -overlay cmd/fuzztape's test command writes, a
+// guided Run sees the operands of the integer and string comparisons
+// the instrumented code makes, and rewrites a choice that decoded to
+// one operand into the other, which reaches past a comparison with a
+// magic value that random inputs would never match.
 //
 // A guided and a plain build are different builds: under guidance a
 // seed names the same cases only for the same build flags, Go release

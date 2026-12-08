@@ -1,6 +1,7 @@
 package fuzztape
 
 import (
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -247,6 +248,67 @@ func TestSelfInstrumented(t *testing.T) {
 	for _, tt := range tests {
 		if got := selfInstrumented(tt.gcflags); !strings.Contains(got, tt.want) {
 			t.Errorf("selfInstrumented(%q) = %q, want it to contain %q", tt.gcflags, got, tt.want)
+		}
+	}
+}
+
+// TestGuideComparisonShare checks that comparison mutants take at most
+// one of every cmpShare inputs the guide offers, however many are queued:
+// the rest go to kept inputs' mutants and the search's own random tapes.
+func TestGuideComparisonShare(t *testing.T) {
+	g := &guide{rng: rand.New(rand.NewSource(1)), cmp: &cmpGuide{}}
+	for range 1000 {
+		g.queue = append(g.queue, []byte{'q'})
+	}
+	served := 0
+	for range 400 {
+		if d, ok := g.next(); ok && string(d) == "q" {
+			served++
+		}
+	}
+	if want := 400 / cmpShare; served != want {
+		t.Errorf("served %d queued mutants in 400 calls, want %d", served, want)
+	}
+}
+
+// TestComparisonsTriedOnce checks that a comparison yields mutants once
+// per Run: a constant comparison by site and constant, any other by site
+// and both operands.
+func TestComparisonsTriedOnce(t *testing.T) {
+	c := &cmpGuide{}
+	tr := cmpTrace{
+		ints: []intCmp{
+			{a: 7, b: 1, size: 8, isConst: true, pc: 10},
+			{a: 3, b: 4, size: 8, pc: 11},
+		},
+		strs: []strCmp{{a: "x", b: "y", pc: 12}},
+	}
+	if got := c.untried(tr); len(got.ints) != 2 || len(got.strs) != 1 {
+		t.Fatalf("first trace: untried %+v, want all of it", got)
+	}
+	again := cmpTrace{
+		ints: []intCmp{
+			{a: 7, b: 2, size: 8, isConst: true, pc: 10}, // same site and constant
+			{a: 3, b: 4, size: 8, pc: 11},                // same operands
+			{a: 3, b: 5, size: 8, pc: 11},                // new operands
+			{a: 7, b: 1, size: 8, isConst: true, pc: 13}, // new site
+		},
+		strs: []strCmp{{a: "x", b: "y", pc: 12}, {a: "x", b: "z", pc: 12}},
+	}
+	got := c.untried(again)
+	if len(got.ints) != 2 || got.ints[0].b != 5 || got.ints[1].pc != 13 || len(got.strs) != 1 || got.strs[0].b != "z" {
+		t.Errorf("second trace: untried %+v, want only the new operands and the new site", got)
+	}
+}
+
+// TestComparisonsTriedBounded checks that the comparisons a Run has tried
+// are forgotten once there are maxCmpTried of them, so memory stays bounded.
+func TestComparisonsTriedBounded(t *testing.T) {
+	c := &cmpGuide{}
+	for i := range maxCmpTried + 100 {
+		c.untried(cmpTrace{ints: []intCmp{{a: uint64(i), b: uint64(i) + 1, size: 8, pc: 1}}})
+		if len(c.tried) > maxCmpTried {
+			t.Fatalf("after %d comparisons, %d remembered; want at most %d", i+1, len(c.tried), maxCmpTried)
 		}
 	}
 }

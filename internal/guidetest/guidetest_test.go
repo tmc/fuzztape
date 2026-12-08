@@ -34,6 +34,20 @@ func TestLock(t *testing.T) {
 	lockMachine().Run(t, 3000)
 }
 
+func TestMagic(t *testing.T) {
+	child(t)
+	m := fuzztape.Machine[*sut.Lock]{
+		Name: "magic",
+		Init: func(*fuzztape.T) *sut.Lock { return new(sut.Lock) },
+		Ops: []fuzztape.Op[*sut.Lock]{{Name: "try", Apply: func(t *fuzztape.T, l *sut.Lock) {
+			if sut.Magic(t.Uint64()) {
+				t.Fatalf("back door open")
+			}
+		}}},
+	}
+	m.Run(t, 500)
+}
+
 func TestParallel(t *testing.T) {
 	child(t)
 	var start sync.WaitGroup

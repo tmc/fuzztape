@@ -13,12 +13,16 @@ import (
 // on a new Go release learns to check that release's linker and raise
 // the ceiling. Users of the package never run it.
 //
-// It also checks that sancov_other.go builds exactly when sancov.go
-// does not, for every Go release, compiler and libfuzzer tag, so no
-// build has both definitions or neither.
+// cmphook.go's linknames must carry the same ceiling. The test also
+// checks that sancov_other.go builds exactly when sancov.go does not,
+// for every Go release, compiler and libfuzzer tag, so no build has
+// both definitions or neither.
 func TestSancovCeiling(t *testing.T) {
 	on := buildConstraint(t, "sancov.go")
 	off := buildConstraint(t, "sancov_other.go")
+	if hook := buildConstraint(t, "cmphook.go"); hook.String() != on.String() {
+		t.Errorf("cmphook.go builds for %s, want the ceiling of sancov.go, %s", hook, on)
+	}
 
 	tags := map[string]bool{build.Default.Compiler: true}
 	for _, tag := range build.Default.ReleaseTags {

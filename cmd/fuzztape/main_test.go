@@ -423,3 +423,38 @@ func TestRunRejectsNonPositiveTime(t *testing.T) {
 		}
 	}
 }
+
+func TestGuidedTestArgs(t *testing.T) {
+	tests := []struct {
+		module, overlay string
+		args            []string
+		want            []string
+	}{
+		{"example.com/m", "", []string{"-run", "TestX", "./..."},
+			[]string{"test", "-gcflags=example.com/m/...=-d=libfuzzer", "-run", "TestX", "./..."}},
+		{"example.com/m", "/tmp/o.json", []string{"."},
+			[]string{"test", "-gcflags=example.com/m/...=-d=libfuzzer", "-overlay=/tmp/o.json", "."}},
+		{fuzztapeModule, "", []string{"./internal/guidetest"},
+			[]string{"test", "-gcflags=github.com/tmc/fuzztape/...=-d=libfuzzer", "-gcflags=github.com/tmc/fuzztape=", "-gcflags=github.com/tmc/fuzztape/internal/fuzzfile=", "./internal/guidetest"}},
+	}
+	for _, tt := range tests {
+		if got := guidedTestArgs(tt.module, tt.overlay, tt.args); !slices.Equal(got, tt.want) {
+			t.Errorf("guidedTestArgs(%q, %q, %q) =\n\t%q\nwant\n\t%q", tt.module, tt.overlay, tt.args, got, tt.want)
+		}
+	}
+}
+
+// TestEnginePackages checks that enginePackages lists every package of
+// this module that fuzztape's root package is built from, so fuzztape
+// test never instruments the search.
+func TestEnginePackages(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", fuzztapeModule).Output()
+	if err != nil {
+		t.Fatalf("go list -deps: %v", err)
+	}
+	for _, p := range strings.Fields(string(out)) {
+		if (p == fuzztapeModule || strings.HasPrefix(p, fuzztapeModule+"/")) && !slices.Contains(enginePackages, p) {
+			t.Errorf("fuzztape depends on %s, which enginePackages does not list", p)
+		}
+	}
+}

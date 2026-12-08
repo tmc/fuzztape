@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/tmc/fuzztape/internal/cmpoverlay"
 )
 
 // These tests build internal/guidetest with -d=libfuzzer, the way a user
@@ -129,5 +131,49 @@ func TestGuidedFailureReplaysPlain(t *testing.T) {
 	}
 	if n, m := strings.Count(out, ", guided (sancov "), strings.Count(out, "another Run in this process is using the edge counters"); n != 1 || m != 1 {
 		t.Fatalf("%d guided Runs and %d that fell back, want 1 and 1; output:\n%s", n, m, out)
+	}
+}
+
+// cmpOverlay writes the comparison overlay for this toolchain, or skips
+// the test where the go command cannot use one.
+func cmpOverlay(t *testing.T) string {
+	t.Helper()
+	// The go command on PATH builds the child, so its GOROOT, not this
+	// binary's, is the one the overlay must name.
+	out, err := exec.Command("go", "env", "GOROOT", "GOMODCACHE").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	goroot, gomodcache, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	path, err := cmpoverlay.Write(t.TempDir(), goroot, gomodcache)
+	if err != nil {
+		t.Skipf("no comparison overlay: %v", err)
+	}
+	return path
+}
+
+// TestGuidedComparisons checks comparison guidance end to end: with the
+// overlay, a guided Run sees the operands of sut.Magic's comparison and
+// writes the 64-bit value it wants into the choice, which random inputs
+// would need 2⁶⁴ tries to find.
+func TestGuidedComparisons(t *testing.T) {
+	overlay := cmpOverlay(t)
+	bin := buildGuidetest(t, "-overlay="+overlay, "-gcflags="+guidetest+"/...=-d=libfuzzer")
+	out, ok := runGuidetest(t, bin, t.TempDir(), "TestMagic")
+	if ok || !strings.Contains(out, ", comparisons) (rerun: fuzztape test -run '^TestMagic$' -fuzztape.seed=1)") || !strings.Contains(out, "back door open") {
+		t.Fatalf("guided child with comparisons did not find the magic value in 500 cases; output:\n%s", out)
+	}
+}
+
+// TestComparisonHookReentry checks the comparison recorder's guard. Under
+// -gcflags=all=-d=libfuzzer the recorder is itself instrumented, so its
+// own comparisons call the hook again; unguarded, that recursion
+// overflows the stack in every test, guided or not.
+func TestComparisonHookReentry(t *testing.T) {
+	overlay := cmpOverlay(t)
+	bin := buildGuidetest(t, "-overlay="+overlay, "-gcflags=all=-d=libfuzzer")
+	out, _ := runGuidetest(t, bin, t.TempDir(), "TestLock")
+	if strings.Contains(out, "stack overflow") || !strings.Contains(out, "fuzztape's own code is instrumented") {
+		t.Fatalf("all=-d=libfuzzer with the overlay: want a run that reports self-instrumentation; output:\n%s", out)
 	}
 }

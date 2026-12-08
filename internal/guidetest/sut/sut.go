@@ -17,3 +17,10 @@ func (l *Lock) Turn(key int) int {
 	}
 	return l.stage
 }
+
+// Magic reports whether v is the one value of 2⁶⁴ that opens the
+// lock's back door: random inputs never find it, and a comparison
+// operand gives it away.
+func Magic(v uint64) bool {
+	return v == 0x5eedf00dcafe1234
+}
