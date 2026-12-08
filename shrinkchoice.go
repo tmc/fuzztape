@@ -105,6 +105,23 @@ func (s *choiceShrinker) try(d []byte) bool {
 	return true
 }
 
+// tryShorter runs d and keeps it only if it fails the same way and decodes
+// to strictly fewer choices than s.key. Used by deleteChoices so cutting a
+// choice inside a fixed-arity draw cannot merely zero-fill a payload before
+// minimizeChoices lowers its selector.
+func (s *choiceShrinker) tryShorter(d []byte) bool {
+	if s.attempts >= s.budget {
+		return false
+	}
+	s.attempts++
+	log, ok := s.run(d)
+	if !ok || len(log.choices) >= len(s.key.values) {
+		return false
+	}
+	s.data, s.log, s.key = d, log, keyOf(log, d)
+	return true
+}
+
 func (s *choiceShrinker) spent() bool { return s.attempts >= s.budget }
 
 // shrink runs the passes until a round improves nothing or the budget is
@@ -114,12 +131,16 @@ func (s *choiceShrinker) shrink() []byte {
 		before := s.key
 		s.trim()
 		s.deleteSpans()
+		s.deleteChoices()
 		s.minimizeChoices()
 		s.minimizeDuplicates()
 		s.minimizeBytes()
 		s.swapSpans()
 		s.redistribute()
 		s.shiftRuns()
+		s.shiftSameBound()
+		s.shiftPairs()
+		s.shiftSuffixes()
 		if !s.key.less(before) {
 			break
 		}
@@ -245,6 +266,50 @@ func (s *choiceShrinker) deleteSpans() {
 	}
 }
 
+// deleteChoices deletes contiguous ranges of choices that are not enclosed in
+// explicit spans (for example, recursive trees or manually looped draws). It
+// tries disjoint blocks of halving size, short prefix cuts after the first
+// choice (promoting a right subtree past an op selector), and small sliding
+// cuts of size 3, 2, and 1.
+func (s *choiceShrinker) deleteChoices() {
+	if len(s.log.choices) <= 2 {
+		return
+	}
+	// Disjoint block deletion (halving block size down to 4).
+	for k := len(s.log.choices) / 2; k >= 4 && !s.spent(); k /= 2 {
+		for i := len(s.log.choices) - k; i >= 0 && !s.spent(); i -= k {
+			if i+k <= len(s.log.choices) {
+				s.tryShorter(s.cut(i, i+k))
+			}
+		}
+	}
+	// Prefix cuts after choice 0 (e.g. op selector) for widths 8 down to 4,
+	// promoting a right subtree to the root in one step.
+	if len(s.log.choices) <= 32 {
+		for k := min(8, len(s.log.choices)-2); k >= 4 && !s.spent(); k-- {
+			if 1+k <= len(s.log.choices) {
+				s.tryShorter(s.cut(1, 1+k))
+			}
+		}
+	}
+	// Sliding small-window deletion: k = 3, 2 (for compact logs), then k = 1.
+	maxK := 1
+	if len(s.log.choices) <= 24 {
+		maxK = 3
+	}
+	for k := maxK; k >= 1 && !s.spent(); k-- {
+		for i := len(s.log.choices) - k; i >= 0 && !s.spent(); i-- {
+			if i+k > len(s.log.choices) {
+				continue
+			}
+			if i == 0 && k == 1 && s.log.choices[0].bound == 1 {
+				continue
+			}
+			s.tryShorter(s.cut(i, i+k))
+		}
+	}
+}
+
 // minimizeChoices lowers each choice to the smallest value that still
 // fails: zero first, then a binary search between the largest value known
 // to pass and the smallest known to fail. The search assumes failure is
@@ -272,6 +337,15 @@ func (s *choiceShrinker) minimize(i int) {
 			hi = mid
 		} else {
 			lo = mid
+		}
+	}
+	// If binary search stalled above 2 on a non-monotonic predicate, probe
+	// small values 1..min(8, hi-2) (0 and hi-1 were already tested) and stop
+	// on the first failure.
+	const smallProbeMax = 8
+	for v := uint64(1); v+1 < hi && v <= smallProbeMax && !s.spent() && i < len(s.log.choices); v++ {
+		if d, ok := s.with(i, v); ok && s.try(d) {
+			return
 		}
 	}
 }
@@ -359,10 +433,10 @@ func (s *choiceShrinker) spanBytes(sp span) []byte {
 }
 
 // redistribute moves value from an earlier integer choice to a later one
-// of the same kind within a short window: lowering the first by d and
-// raising the second by d keeps a sum constraint satisfied while making
-// the sequence smaller, which minimizing each value alone cannot do. It
-// keeps the largest d that fails, by binary search.
+// within a short window: lowering the first by d and raising the second by
+// d keeps a sum constraint satisfied while making the sequence smaller,
+// which minimizing each value alone cannot do. It keeps the largest d that
+// fails, by binary search after confirming a 1-step move works.
 func (s *choiceShrinker) redistribute() {
 	const window = 8
 	for i := 0; i < len(s.log.choices) && !s.spent(); i++ {
@@ -371,11 +445,15 @@ func (s *choiceShrinker) redistribute() {
 				return
 			}
 			a, b := s.log.choices[i], s.log.choices[j]
-			if a.kind != intNChoice || b.kind != intNChoice || a.bound != b.bound || a.value == 0 || a.n == 0 || b.n == 0 {
+			if a.kind != intNChoice || b.kind != intNChoice || a.value == 0 || a.n == 0 || b.n == 0 {
 				continue
 			}
+			if b.value+1 >= b.bound {
+				continue
+			}
+			maxMove := min(a.value, b.bound-1-b.value)
 			move := func(d uint64) bool {
-				if b.value+d >= b.bound {
+				if d == 0 || d > a.value || b.value+d >= b.bound {
 					return false
 				}
 				eb, ok := s.encode(s.data, b, b.value+d)
@@ -388,10 +466,20 @@ func (s *choiceShrinker) redistribute() {
 				}
 				return s.try(slices.Concat(s.data[:a.off], ea, s.data[a.off+a.n:b.off], eb, s.data[b.off+b.n:]))
 			}
-			lo, hi := uint64(0), a.value // largest moved so far, and above it
-			if move(hi) {
+			if move(maxMove) {
 				continue
 			}
+			if maxMove == 1 || !move(1) {
+				continue
+			}
+			if j >= len(s.log.choices) {
+				return
+			}
+			a, b = s.log.choices[i], s.log.choices[j]
+			if a.kind != intNChoice || b.kind != intNChoice {
+				continue
+			}
+			lo, hi := uint64(0), maxMove-1 // additional amount moved so far, and above it
 			for hi-lo > 1 && !s.spent() {
 				mid := lo + (hi-lo)/2
 				if move(mid - lo) {
@@ -401,7 +489,7 @@ func (s *choiceShrinker) redistribute() {
 						return
 					}
 					a, b = s.log.choices[i], s.log.choices[j]
-					if a.kind != intNChoice || b.kind != intNChoice || a.bound != b.bound {
+					if a.kind != intNChoice || b.kind != intNChoice {
 						break
 					}
 					lo = mid
@@ -485,6 +573,157 @@ func (s *choiceShrinker) shiftWindow(start, end int) {
 		} else {
 			hi = mid
 		}
+	}
+}
+
+// shiftIndices lowers a sorted set of k >= 2 non-zero integer choices by a
+// shared delta, trying the full minVal first, then 1 (bailing if 1 fails),
+// then binary searching the remaining range.
+func (s *choiceShrinker) shiftIndices(idxs []int) {
+	if len(idxs) < 2 {
+		return
+	}
+	minVal := uint64(0)
+	for n, idx := range idxs {
+		if idx >= len(s.log.choices) {
+			return
+		}
+		ck := s.log.choices[idx]
+		if ck.kind != intNChoice || ck.n == 0 || ck.value == 0 {
+			return
+		}
+		if n == 0 || ck.value < minVal {
+			minVal = ck.value
+		}
+	}
+	if minVal == 0 {
+		return
+	}
+	shift := func(delta uint64) bool {
+		if delta == 0 {
+			return false
+		}
+		d := s.data
+		for k := len(idxs) - 1; k >= 0; k-- {
+			idx := idxs[k]
+			if idx >= len(s.log.choices) {
+				return false
+			}
+			ck := s.log.choices[idx]
+			if ck.kind != intNChoice || ck.n == 0 || ck.value < delta {
+				return false
+			}
+			enc, ok := s.encode(d, ck, ck.value-delta)
+			if !ok {
+				return false
+			}
+			d = slices.Concat(d[:ck.off], enc, d[ck.off+ck.n:])
+		}
+		return s.try(d)
+	}
+	if shift(minVal) {
+		return
+	}
+	if minVal == 1 || !shift(1) {
+		return
+	}
+	lo, hi := uint64(0), minVal-1
+	for hi-lo > 1 && !s.spent() {
+		mid := lo + (hi-lo)/2
+		if shift(mid - lo) {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+}
+
+// shiftSameBound lowers non-contiguous groups of k >= 2 non-zero integer
+// choices that share a bound (such as interleaved struct fields in a slice)
+// by a shared delta.
+func (s *choiceShrinker) shiftSameBound() {
+	groups := map[uint64][]int{}
+	var bounds []uint64
+	for i, c := range s.log.choices {
+		if c.kind != intNChoice || c.n == 0 || c.value == 0 {
+			continue
+		}
+		if _, ok := groups[c.bound]; !ok {
+			bounds = append(bounds, c.bound)
+		}
+		groups[c.bound] = append(groups[c.bound], i)
+	}
+	for _, b := range bounds {
+		if s.spent() {
+			return
+		}
+		idxs := groups[b]
+		if len(idxs) < 2 || idxs[len(idxs)-1]-idxs[0]+1 == len(idxs) {
+			continue
+		}
+		s.shiftIndices(idxs)
+	}
+}
+
+// shiftPairs lowers pairs (i, j) of non-zero integer choices within a short
+// window by a shared delta, collapsing coupled difference or balance
+// constraints (such as interval length + next start, or debit/credit legs)
+// even across different bounds.
+func (s *choiceShrinker) shiftPairs() {
+	const window = 8
+	var pair [2]int
+	for i := 0; i < len(s.log.choices) && !s.spent(); i++ {
+		a := s.log.choices[i]
+		if a.kind != intNChoice || a.n == 0 || a.value == 0 {
+			continue
+		}
+		for j := i + 1; j < min(i+window, len(s.log.choices)) && !s.spent(); j++ {
+			if i >= len(s.log.choices) || j >= len(s.log.choices) {
+				return
+			}
+			a = s.log.choices[i]
+			b := s.log.choices[j]
+			if a.kind != intNChoice || a.n == 0 || a.value == 0 {
+				break
+			}
+			if b.kind != intNChoice || b.n == 0 || b.value == 0 {
+				continue
+			}
+			pair[0], pair[1] = i, j
+			s.shiftIndices(pair[:])
+		}
+	}
+}
+
+// shiftSuffixes lowers suffixes of k >= 3 non-zero integer choices spanning
+// multiple bounds by a shared delta, collapsing multi-variable coupled chains
+// (such as an interval length coupled to all later starts, or proportional
+// tuples with mixed bounds) that same-bound and pair shifts cannot move.
+func (s *choiceShrinker) shiftSuffixes() {
+	const maxStarts = 16
+	var nz []int
+	for i, c := range s.log.choices {
+		if c.kind == intNChoice && c.n > 0 && c.value > 0 {
+			nz = append(nz, i)
+		}
+	}
+	for k := 0; k+2 < len(nz) && k < maxStarts && !s.spent(); k++ {
+		suf := nz[k:]
+		if suf[0] >= len(s.log.choices) {
+			return
+		}
+		b0 := s.log.choices[suf[0]].bound
+		mixed := false
+		for _, idx := range suf[1:] {
+			if idx < len(s.log.choices) && s.log.choices[idx].bound != b0 {
+				mixed = true
+				break
+			}
+		}
+		if !mixed {
+			continue
+		}
+		s.shiftIndices(suf)
 	}
 }
 
