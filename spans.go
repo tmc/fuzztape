@@ -15,7 +15,40 @@ const spliceRounds = 1
 // from: input[start:end].
 type region struct{ start, end int }
 
-// regions returns the regions of log's spans and choices that can be
+// hasHighEntropySpan reports whether log contains composite multi-choice op
+// spans (2..16 choices) or wide scalar argument choices (uint64, bytes, or
+// IntN with bound > 256) where span splicing creates collisions that random
+// draws rarely achieve on their own.
+func hasHighEntropySpan(log *choiceLog) bool {
+	if log == nil {
+		return false
+	}
+	multi := 0
+	for k, s := range log.spans {
+		if k == 0 && s.label == "Init" || s.depth != 0 || s.end > len(log.choices) {
+			continue
+		}
+		start := s.start + 1
+		if start >= s.end || log.choices[s.end-1].over {
+			continue
+		}
+		if s.end-start >= 2 && s.end-start <= 16 {
+			multi++
+			if multi >= 2 {
+				return true
+			}
+		}
+		for idx := start; idx < s.end; idx++ {
+			ch := log.choices[idx]
+			if ch.kind == uint64Choice || ch.kind == bytesChoice || (ch.kind == intNChoice && ch.bound > 256) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// regionsWithSig returns the regions of log's spans and choices that can be
 // copied over one another, grouped so that the members of a group decode
 // alike: spans by label and the kind and bound of their first choice,
 // and choices by kind and bound. Groups with fewer than two members are
@@ -32,7 +65,10 @@ type region struct{ start, end int }
 // The Init span, which every input has exactly once, is left out, as is
 // any span or choice that ran past the end of the input, whose bytes are
 // not all in it.
-func regions(log *choiceLog) [][]region {
+//
+// It also returns the indices of the cross-op multi-choice "sig" groups,
+// so that spliceSpans can prefer reusing composite values.
+func regionsWithSig(log *choiceLog) ([][]region, []int) {
 	byKey := map[string][]region{}
 	var keys []string
 	add := func(key string, r region) {
@@ -41,7 +77,7 @@ func regions(log *choiceLog) [][]region {
 		}
 		byKey[key] = append(byKey[key], r)
 	}
-	selector := map[int]bool{} // indices of the choices selecting ops
+	selector := map[int]bool{}
 	for k, s := range log.spans {
 		if k == 0 && s.label == "Init" || s.start >= s.end || s.end > len(log.choices) {
 			continue
@@ -60,10 +96,6 @@ func regions(log *choiceLog) [][]region {
 		}
 		r := region{first.off, last.off + last.n}
 		add(fmt.Sprintf("span %s %v %d", s.label, first.kind, first.bound), r)
-		// Also group multi-choice op-argument spans by their full choice
-		// signature so distinct ops taking the same composite type (e.g.
-		// login(token) and use(token) drawing 4 chars) can reuse values
-		// across ops.
 		if s.depth == 0 && s.end-start >= 2 && s.end-start <= 16 {
 			var sig strings.Builder
 			sig.WriteString("sig")
@@ -81,12 +113,16 @@ func regions(log *choiceLog) [][]region {
 		add(fmt.Sprintf("%v %d", c.kind, c.bound), region{c.off, c.off + c.n})
 	}
 	var groups [][]region
+	var sigIdx []int
 	for _, k := range keys {
 		if g := byKey[k]; len(g) >= 2 {
+			if strings.HasPrefix(k, "sig ") || strings.HasPrefix(k, "uint64 ") || strings.HasPrefix(k, "bytes ") {
+				sigIdx = append(sigIdx, len(groups))
+			}
 			groups = append(groups, g)
 		}
 	}
-	return groups
+	return groups, sigIdx
 }
 
 // spliceSpans returns a mutant of data, whose decoding log recorded, made
@@ -103,12 +139,17 @@ func regions(log *choiceLog) [][]region {
 // try_span_mutation), on bytes: the tape's choices are self-delimiting,
 // so copying the bytes of a whole choice or span copies its values.
 func spliceSpans(rng *rand.Rand, data []byte, log *choiceLog) ([]byte, bool) {
-	groups := regions(log)
+	groups, sigIdx := regionsWithSig(log)
 	if len(groups) == 0 {
 		return nil, false
 	}
 	used := log.consumed()
-	g := groups[rng.Intn(len(groups))]
+	var g []region
+	if earlyMixEnabled && len(sigIdx) > 0 && rng.Intn(2) == 0 {
+		g = groups[sigIdx[rng.Intn(len(sigIdx))]]
+	} else {
+		g = groups[rng.Intn(len(groups))]
+	}
 	i := rng.Intn(len(g))
 	var j int
 	if len(g) > 4 && rng.Intn(4) != 0 {

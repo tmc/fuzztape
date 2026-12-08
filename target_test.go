@@ -567,8 +567,10 @@ func TestStatelessTargetEscapesLocalOptimum(t *testing.T) {
 		s.maxOps = 50
 		for i := range 4 {
 			_ = s.next()
-			if sw := swarmFor(s, ops); sw != nil {
-				t.Fatalf("case %d: swarmFor returned non-nil; want first 4 random cases all-ops", i)
+			sw := swarmFor(s, ops)
+			wantNil := i%2 == 0 // randCount 1, 3 are all-ops; 2, 4 are swarm
+			if (sw == nil) != wantNil {
+				t.Fatalf("case %d: swarmFor nil=%v, want %v", i, sw == nil, wantNil)
 			}
 		}
 	})

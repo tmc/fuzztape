@@ -73,6 +73,17 @@ var climbSmallIntEnabled = true
 // for ablation.
 var fullTapeEnabled = true
 
+// earlyMixEnabled controls Round 5 Mechanism 1: alternating all-ops/swarm in
+// the first 4 fresh stateful cases, suppressing spliceSpans for the first 6
+// random stateful cases, and reducing steady-state spliceSpans cadence to 1/3
+// (1/2 when composite multi-choice spans exist). Overridden in tests for ablation.
+var earlyMixEnabled = true
+
+// adaptiveSwarmEnabled controls Round 5 Mechanism 2: ramping swarm share from
+// 40% (randCount 5..12, preserving small-budget all-ops coverage) to 60% after
+// randCount > 12. Overridden in tests for ablation.
+var adaptiveSwarmEnabled = true
+
 // A search generates the inputs [Machine.Run] tries.
 //
 // Until some input reports a [T.Target] score, every input is drawn from
@@ -166,9 +177,29 @@ func swarmFor[S any](s *search, ops []Op[S]) *swarmState {
 	if !swarmDefaultEnabled || s.noSwarm || !s.random || s.maxOps <= 1 || len(ops) < 2 {
 		return nil
 	}
-	// Keep the first 4 random cases all-ops so tiny-budget (B<=20) runs of
-	// all-ops-required state machines do not lose their initial exploration,
-	// and keep 60% of subsequent random cases all-ops (40% swarm).
+	if earlyMixEnabled {
+		// Alternate all-ops (1, 3) and swarm (2, 4) in the first 4 fresh cases
+		// so tiny-budget all-ops machines still get early all-ops coverage
+		// while swarm-solvable bugs can fail immediately from case 2.
+		if s.randCount <= 4 {
+			if s.randCount%2 != 0 {
+				return nil
+			}
+			return newSwarmState(s.swarm, ops)
+		}
+		if adaptiveSwarmEnabled && s.randCount > 12 {
+			if s.swarm.Intn(5) >= 3 {
+				return nil
+			}
+			return newSwarmState(s.swarm, ops)
+		}
+		if s.swarm.Intn(5) >= 2 {
+			return nil
+		}
+		return newSwarmState(s.swarm, ops)
+	}
+	// Without the early mix: the first 4 random cases use all ops, then
+	// 40% use a swarm.
 	if s.randCount <= 4 || s.swarm.Intn(5) >= 2 {
 		return nil
 	}
@@ -279,8 +310,20 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 		}
 	}
 	if s.random && log != nil && (s.maxOps > 1 || s.spliceAlways) {
-		s.splice = scored{data: data, log: log}
-		s.splices = spliceRounds
+		scheduleSplice := true
+		if earlyMixEnabled && !s.spliceAlways && s.maxOps > 1 {
+			if s.randCount <= 6 {
+				scheduleSplice = false
+			} else if hasHighEntropySpan(log) {
+				scheduleSplice = s.randCount%2 == 0
+			} else {
+				scheduleSplice = s.randCount%3 == 0
+			}
+		}
+		if scheduleSplice {
+			s.splice = scored{data: data, log: log}
+			s.splices = spliceRounds
+		}
 	}
 }
 
