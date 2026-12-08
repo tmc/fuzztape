@@ -136,7 +136,9 @@ type search struct {
 	opPoolPos int
 
 	// noSwarm disables generation-time swarm op subsetting for this search.
-	noSwarm bool
+	noSwarm     bool
+	swarmActive bool // whether swarmFor has been invoked on this search
+	swarmed     bool // whether the last random input used a swarm subset
 }
 
 type scored struct {
@@ -163,15 +165,18 @@ func newSearch(seed int64, iters int) *search {
 // returned, or nil when all ops should be eligible (non-random inputs,
 // stateless machines, single-op machines, or the all-ops share).
 func swarmFor[S any](s *search, ops []Op[S]) *swarmState {
+	s.swarmed = false
 	if !swarmDefaultEnabled || s.noSwarm || !s.random || s.maxOps <= 1 || len(ops) < 2 {
 		return nil
 	}
+	s.swarmActive = true
 	// Keep 50% of random cases with all ops enabled so bugs requiring all
 	// ops simultaneously (and span-splicing across distinct ops) do not
 	// regress, while the other 50% strongly subset ops.
 	if s.swarm.Intn(2) == 0 {
 		return nil
 	}
+	s.swarmed = true
 	return newSwarmState(s.swarm, ops)
 }
 
@@ -292,7 +297,11 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 	}
 	if s.random && log != nil && (s.maxOps > 1 || s.spliceAlways) {
 		s.splice = scored{data: data, log: log}
-		s.splices = spliceRounds
+		if s.swarmActive && !s.swarmed {
+			s.splices = 2 * spliceRounds
+		} else {
+			s.splices = spliceRounds
+		}
 	}
 }
 
