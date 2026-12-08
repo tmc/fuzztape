@@ -90,6 +90,7 @@ const maxMutant = 4096
 type search struct {
 	cases  *rand.Rand
 	mut    *rand.Rand
+	swarm  *rand.Rand
 	iters  int
 	n      int
 	turn   int
@@ -123,6 +124,9 @@ type search struct {
 	opMutMask opMutKind
 	opPool    [][]byte
 	opPoolPos int
+
+	// noSwarm disables generation-time swarm op subsetting for this search.
+	noSwarm bool
 }
 
 type scored struct {
@@ -136,12 +140,29 @@ func newSearch(seed int64, iters int) *search {
 	return &search{
 		cases:     rand.New(rand.NewSource(seed)),
 		mut:       rand.New(rand.NewSource(seed ^ 0x5eed7a26e7)),
+		swarm:     rand.New(rand.NewSource(seed ^ 0x57a2a11)),
 		iters:     iters,
 		maxOps:    64,
 		best:      make(map[string]scored),
 		climbs:    make(map[string]*climb),
 		opMutMask: defaultOpMutMask(),
 	}
+}
+
+// swarmFor returns a per-case swarm op filter for the input next just
+// returned, or nil when all ops should be eligible (non-random inputs,
+// stateless machines, single-op machines, or the all-ops share).
+func swarmFor[S any](s *search, ops []Op[S]) *swarmState {
+	if !swarmDefaultEnabled || s.noSwarm || !s.random || s.maxOps <= 1 || len(ops) < 2 {
+		return nil
+	}
+	// Keep 50% of random cases with all ops enabled so bugs requiring all
+	// ops simultaneously (and span-splicing across distinct ops) do not
+	// regress, while the other 50% strongly subset ops.
+	if s.swarm.Intn(2) == 0 {
+		return nil
+	}
+	return newSwarmState(s.swarm, ops)
 }
 
 // next returns the next input to try.

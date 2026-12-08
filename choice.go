@@ -86,6 +86,11 @@ type choiceLog struct {
 	// the label's highest score was last achieved during execution (-1 if
 	// in Init). Populated by Machine.exec when a choiceLog is attached.
 	targetOps map[string]int
+
+	// swarm, when non-nil during fresh random case generation in Machine.Run,
+	// biases op-selector bytes in-place toward a per-case op subset. Always
+	// nil during Exec, Fuzz, Replay, and shrinking.
+	swarm *swarmState
 }
 
 // begin starts recording a choice. It returns the choice's offset and

@@ -162,7 +162,7 @@ func casesToFailureIn[S any](m Machine[S], s *search, budget int) int {
 	}
 	failed := 0
 	hunt(s, budget, func(i int, data []byte) (map[string]float64, *choiceLog, bool, bool) {
-		log := new(choiceLog)
+		log := &choiceLog{swarm: swarmFor(s, m.Ops)}
 		r := m.exec1(data, nil, log)
 		if r.Failure != nil {
 			failed = i + 1
@@ -183,13 +183,20 @@ func casesToFailureIn[S any](m Machine[S], s *search, budget int) int {
 // the test compares how many of eight seeds each arm finds the bug at.
 func TestTargetReachesDeepState(t *testing.T) {
 	const budget, seeds = 3000, 8
+	// Disable swarm testing here so this test isolates T.Target guidance
+	// against armFlat; with swarm enabled, armFlat alone solves both bugs.
+	runNoSwarm := func(m Machine[*int], seed int64) int {
+		s := newSearch(seed, budget)
+		s.noSwarm = true
+		return casesToFailureIn(m, s, budget)
+	}
 	for _, bug := range []plantedBug{retryBug(15), queueBug(30)} {
 		on, flat := 0, 0
 		for seed := int64(1); seed <= seeds; seed++ {
-			if casesToFailure(bug.machine(armOn), seed, budget) > 0 {
+			if runNoSwarm(bug.machine(armOn), seed) > 0 {
 				on++
 			}
-			if casesToFailure(bug.machine(armFlat), seed, budget) > 0 {
+			if runNoSwarm(bug.machine(armFlat), seed) > 0 {
 				flat++
 			}
 		}

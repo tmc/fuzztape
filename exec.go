@@ -540,10 +540,13 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		// An op that ended the sequence — by Fatalf or a panic — left
 		// its span open.
 		t.closeSpans(0)
-		if t.log != nil && len(e.result.targetOps) > 0 {
-			e.mu.Lock()
-			t.log.targetOps = e.result.targetOps
-			e.mu.Unlock()
+		if t.log != nil {
+			t.log.swarm = nil
+			if len(e.result.targetOps) > 0 {
+				e.mu.Lock()
+				t.log.targetOps = e.result.targetOps
+				e.mu.Unlock()
+			}
 		}
 		e.mu.Lock()
 		phase, op := e.phase, e.op
@@ -623,6 +626,17 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		}
 		if splits != nil {
 			*splits = append(*splits, t.Pos())
+		}
+		if t.log != nil && t.log.swarm != nil {
+			sw := t.log.swarm
+			if step > 0 && sw.rng.Intn(50) == 0 {
+				sw.rerandomize()
+			}
+			if p := t.Pos(); p < len(t.Tape.data) {
+				if enc, ok := swarmSelect(sw, m.Ops, enabled, total); ok && p+len(enc) <= len(t.Tape.data) {
+					copy(t.Tape.data[p:], enc)
+				}
+			}
 		}
 		// The op's span starts at the choice that selects it, so
 		// that deleting the span deletes the whole op.
