@@ -185,12 +185,14 @@ func TestTargetReachesDeepState(t *testing.T) {
 	const budget, seeds = 3000, 8
 	// Disable swarm testing here so this test isolates T.Target guidance
 	// against armFlat; with swarm enabled, armFlat alone solves both bugs.
+	// Use queue>45 so full-length random tapes do not reach the threshold by
+	// unguided random walk alone.
 	runNoSwarm := func(m Machine[*int], seed int64) int {
 		s := newSearch(seed, budget)
 		s.noSwarm = true
 		return casesToFailureIn(m, s, budget)
 	}
-	for _, bug := range []plantedBug{retryBug(15), queueBug(30)} {
+	for _, bug := range []plantedBug{retryBug(15), queueBug(45)} {
 		on, flat := 0, 0
 		for seed := int64(1); seed <= seeds; seed++ {
 			if runNoSwarm(bug.machine(armOn), seed) > 0 {
@@ -495,4 +497,79 @@ func TestSearchFullLengthStatefulTapes(t *testing.T) {
 	if hitMax*100 < total*80 {
 		t.Errorf("hitMax = %d/%d (%.1f%%); want >= 80%%", hitMax, total, 100*float64(hitMax)/float64(total))
 	}
+}
+
+// TestStatelessTargetEscapesLocalOptimum verifies that stateless targeted
+// search still runs multi-byte mutations alongside single-choice climbing so
+// it escapes local optima where single-choice edits cannot improve the score,
+// and that swarmFor keeps the initial random cases all-ops for tiny budgets.
+func TestStatelessTargetEscapesLocalOptimum(t *testing.T) {
+	t.Run("escapes_binpack_local_optimum", func(t *testing.T) {
+		firstFit := func(xs [8]int) (bins, sum int) {
+			var load [8]int
+			for _, x := range xs {
+				if x == 0 {
+					continue
+				}
+				sum += x
+				placed := false
+				for i := range bins {
+					if load[i]+x <= 100 {
+						load[i] += x
+						placed = true
+						break
+					}
+				}
+				if !placed {
+					load[bins] = x
+					bins++
+				}
+			}
+			return bins, sum
+		}
+		m := Machine[*struct{}]{
+			MaxOps: 1,
+			Init:   func(*T) *struct{} { return &struct{}{} },
+			Ops: []Op[*struct{}]{
+				{Name: "pack", Apply: func(ft *T, _ *struct{}) {
+					var xs [8]int
+					for i := range xs {
+						xs[i] = IntRange(0, 100)(ft.Tape)
+					}
+					bins, sum := firstFit(xs)
+					ft.Target(float64(bins)*100-float64(max(0, sum-265)), "ratio")
+					if sum <= 265 && bins >= 5 {
+						ft.Fatalf("bins=%d sum=%d", bins, sum)
+					}
+				}},
+			},
+		}
+		found := 0
+		for seed := int64(1); seed <= 10; seed++ {
+			if n := casesToFailure(m, seed, 3000); n > 0 {
+				found++
+			}
+		}
+		t.Logf("binpack local-optimum escape: found %d/10 seeds in 3000 cases", found)
+		if found < 5 {
+			t.Fatalf("found %d/10 seeds; want >= 5 (stateless mutate starved?)", found)
+		}
+	})
+
+	t.Run("initial_cases_all_ops", func(t *testing.T) {
+		ops := []Op[*int]{
+			{Name: "a", Apply: func(*T, *int) {}},
+			{Name: "b", Apply: func(*T, *int) {}},
+			{Name: "c", Apply: func(*T, *int) {}},
+			{Name: "d", Apply: func(*T, *int) {}},
+		}
+		s := newSearch(1, 20)
+		s.maxOps = 50
+		for i := range 4 {
+			_ = s.next()
+			if sw := swarmFor(s, ops); sw != nil {
+				t.Fatalf("case %d: swarmFor returned non-nil; want first 4 random cases all-ops", i)
+			}
+		}
+	})
 }

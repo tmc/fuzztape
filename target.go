@@ -136,9 +136,7 @@ type search struct {
 	opPoolPos int
 
 	// noSwarm disables generation-time swarm op subsetting for this search.
-	noSwarm     bool
-	swarmActive bool // whether swarmFor has been invoked on this search
-	swarmed     bool // whether the last random input used a swarm subset
+	noSwarm bool
 }
 
 type scored struct {
@@ -165,18 +163,15 @@ func newSearch(seed int64, iters int) *search {
 // returned, or nil when all ops should be eligible (non-random inputs,
 // stateless machines, single-op machines, or the all-ops share).
 func swarmFor[S any](s *search, ops []Op[S]) *swarmState {
-	s.swarmed = false
 	if !swarmDefaultEnabled || s.noSwarm || !s.random || s.maxOps <= 1 || len(ops) < 2 {
 		return nil
 	}
-	s.swarmActive = true
-	// Keep 50% of random cases with all ops enabled so bugs requiring all
-	// ops simultaneously (and span-splicing across distinct ops) do not
-	// regress, while the other 50% strongly subset ops.
-	if s.swarm.Intn(2) == 0 {
+	// Keep the first 4 random cases all-ops so tiny-budget (B<=20) runs of
+	// all-ops-required state machines do not lose their initial exploration,
+	// and keep 60% of subsequent random cases all-ops (40% swarm).
+	if s.randCount <= 4 || s.swarm.Intn(5) >= 2 {
 		return nil
 	}
-	s.swarmed = true
 	return newSwarmState(s.swarm, ops)
 }
 
@@ -186,22 +181,10 @@ func (s *search) next() []byte {
 	s.n++
 	s.random = false
 	s.climbing = nil
-	warmup := min(s.iters/4, 200)
-	if len(s.labels) > 0 && i >= warmup && s.mut.Intn(4) != 0 {
+	if len(s.labels) > 0 && i >= s.iters/4 && s.mut.Intn(4) != 0 {
 		label := s.labels[s.turn%len(s.labels)]
 		s.turn++
 		b := s.best[label]
-		if climbSmallIntEnabled && s.maxOps <= 1 {
-			if d, ok := s.step(label); ok {
-				return d
-			}
-			if b.log != nil {
-				if d, ok := mutateChoice(s.mut, b.data, b.log); ok {
-					return d
-				}
-			}
-			return mutate(s.mut, b.data)
-		}
 		if s.mut.Intn(2) == 0 {
 			if d, ok := s.step(label); ok {
 				return d
@@ -297,11 +280,7 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 	}
 	if s.random && log != nil && (s.maxOps > 1 || s.spliceAlways) {
 		s.splice = scored{data: data, log: log}
-		if s.swarmActive && !s.swarmed {
-			s.splices = 2 * spliceRounds
-		} else {
-			s.splices = spliceRounds
-		}
+		s.splices = spliceRounds
 	}
 }
 
