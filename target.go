@@ -63,6 +63,11 @@ func (e *execution[S]) target(label string, score float64) {
 // score that rewards length grows them without limit.
 const maxMutant = 4096
 
+// climbSmallIntEnabled controls whether climb steps non-selector intNChoice
+// draws with bound <= 256 (and prefers choice climbing on stateless targets).
+// Overridden in tests for ablation.
+var climbSmallIntEnabled = true
+
 // A search generates the inputs [Machine.Run] tries.
 //
 // Until some input reports a [T.Target] score, every input is drawn from
@@ -171,10 +176,22 @@ func (s *search) next() []byte {
 	s.n++
 	s.random = false
 	s.climbing = nil
-	if len(s.labels) > 0 && i >= s.iters/4 && s.mut.Intn(4) != 0 {
+	warmup := min(s.iters/4, 200)
+	if len(s.labels) > 0 && i >= warmup && s.mut.Intn(4) != 0 {
 		label := s.labels[s.turn%len(s.labels)]
 		s.turn++
 		b := s.best[label]
+		if climbSmallIntEnabled && s.maxOps <= 1 {
+			if d, ok := s.step(label); ok {
+				return d
+			}
+			if b.log != nil {
+				if d, ok := mutateChoice(s.mut, b.data, b.log); ok {
+					return d
+				}
+			}
+			return mutate(s.mut, b.data)
+		}
 		if s.mut.Intn(2) == 0 {
 			if d, ok := s.step(label); ok {
 				return d
@@ -311,13 +328,32 @@ func (s *search) adaptTapeLen(dataLen int, log *choiceLog) {
 // targeting.rs, hill_climb), with the exponential probe restarted from 1
 // after each miss in place of a binary search.
 type climb struct {
-	label  string
-	cur    scored // the input climbed from
-	i      int    // index in cur of the choice being stepped
-	down   bool   // stepping down rather than up
-	step   uint64 // size of the next step
-	misses int    // consecutive misses of a step of 1 at choice i
-	gained bool   // whether this pass over the choices improved the score
+	label     string
+	cur       scored       // the input climbed from
+	selectors map[int]bool // choice indices that select ops (never climbed)
+	i         int          // index in cur of the choice being stepped
+	down      bool         // stepping down rather than up
+	step      uint64       // size of the next step
+	misses    int          // consecutive misses of a step of 1 at choice i
+	gained    bool         // whether this pass over the choices improved the score
+}
+
+// opSelectors returns the choice indices that select ops: the first choice
+// of each top-level non-Init span (matching spans.go).
+func opSelectors(log *choiceLog) map[int]bool {
+	if log == nil {
+		return nil
+	}
+	sel := make(map[int]bool)
+	for k, sp := range log.spans {
+		if k == 0 && sp.label == "Init" || sp.start >= sp.end || sp.end > len(log.choices) {
+			continue
+		}
+		if sp.depth == 0 {
+			sel[sp.start] = true
+		}
+	}
+	return sel
 }
 
 // step returns the input label's climb tries next, or false if the climb
@@ -330,13 +366,22 @@ func (s *search) step(label string) ([]byte, bool) {
 		if b.log == nil {
 			return nil, false
 		}
-		c = &climb{label: label, cur: b, i: len(b.log.choices) - 1, step: 1}
+		c = &climb{
+			label:     label,
+			cur:       b,
+			selectors: opSelectors(b.log),
+			i:         len(b.log.choices) - 1,
+			step:      1,
+		}
 		s.climbs[label] = c
 	}
 	if c.i < 0 && c.gained {
 		c.i, c.gained = len(c.cur.log.choices)-1, false
 	}
 	for ; c.i >= 0; c.next() {
+		if c.selectors[c.i] {
+			continue
+		}
 		ch := c.cur.log.choices[c.i]
 		for range 2 {
 			v, ok := stepped(ch, c.down, c.step)
@@ -367,6 +412,7 @@ func (c *climb) observe(data []byte, log *choiceLog, score float64) {
 	switch {
 	case score > c.cur.score:
 		c.cur = scored{data: data, log: log, score: score}
+		c.selectors = opSelectors(log)
 		c.i = min(c.i, len(log.choices)-1)
 		c.step = min(2*c.step, 1<<62)
 		c.misses, c.gained = 0, true
@@ -396,17 +442,15 @@ func (c *climb) next() {
 // stepped returns the value of choice c moved up or down by step, held
 // within the values c's kind and bound allow, or false if c cannot move
 // that way: it is at its limit, has no bytes in the input to rewrite, or
-// is not a wide integer. An IntN of 256 values or fewer, an op selector
-// or a small range, is left to byte mutation, which sets it to any value
-// in a single edit: stepping one by powers of two would only spend the
-// guided cases that let byte mutation grow an input.
+// is not a climbable integer. Op-selector choices are filtered out by
+// climb using span boundaries rather than by bound size.
 func stepped(c choice, down bool, step uint64) (uint64, bool) {
 	if c.n == 0 || c.over {
 		return 0, false
 	}
 	var hi uint64
 	switch {
-	case c.kind == intNChoice && c.bound > 256:
+	case c.kind == intNChoice && (c.bound > 256 || (climbSmallIntEnabled && c.bound >= 2)):
 		hi = c.bound - 1
 	case c.kind == uint64Choice:
 		hi = math.MaxUint64

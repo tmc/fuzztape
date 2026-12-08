@@ -256,7 +256,8 @@ func TestStepped(t *testing.T) {
 		{"at top", choice{kind: intNChoice, n: 9, bound: 1000, value: 999}, false, 1, 0, false},
 		{"at bottom", choice{kind: intNChoice, n: 1, bound: 1000}, true, 1, 0, false},
 		{"uint64 top", choice{kind: uint64Choice, n: 8, value: math.MaxUint64 - 1}, false, 8, math.MaxUint64, true},
-		{"narrow", choice{kind: intNChoice, n: 9, bound: 256, value: 5}, false, 1, 0, false},
+		{"narrow", choice{kind: intNChoice, n: 9, bound: 256, value: 5}, false, 1, 6, true},
+		{"bound 1", choice{kind: intNChoice, n: 1, bound: 1, value: 0}, false, 1, 0, false},
 		{"byte", choice{kind: byteChoice, n: 1, value: 5}, false, 1, 0, false},
 		{"bool", choice{kind: boolChoice, n: 1}, false, 1, 0, false},
 		{"past end", choice{kind: intNChoice, n: 0, bound: 1000, over: true}, false, 1, 0, false},
@@ -386,4 +387,68 @@ func TestTargetedStatefulChoiceMutate(t *testing.T) {
 	if found < 7 {
 		t.Fatalf("retry>15 (MaxOps=50): found %d/%d seeds in %d cases; want >= 7", found, seeds, budget)
 	}
+}
+
+// TestClimbSmallIntAndSkipsOpSelector verifies that:
+//  1. climb steps small-bound non-selector intNChoice draws (IntRange(0, 100)),
+//     reaching a targeted sum across 8 bounded integers reliably, and
+//  2. climb NEVER steps op-selector choices (identified via top-level op spans).
+func TestClimbSmallIntAndSkipsOpSelector(t *testing.T) {
+	t.Run("climbs_small_non_selector", func(t *testing.T) {
+		m := Machine[*struct{}]{
+			MaxOps: 1,
+			Init:   func(*T) *struct{} { return &struct{}{} },
+			Ops: []Op[*struct{}]{
+				{Name: "eval", Apply: func(ft *T, _ *struct{}) {
+					sum := 0
+					for range 8 {
+						sum += IntRange(0, 100)(ft.Tape)
+					}
+					ft.Target(float64(sum), "sum")
+					if sum >= 780 {
+						ft.Fatalf("hit sum %d", sum)
+					}
+				}},
+			},
+		}
+		found := 0
+		for seed := int64(1); seed <= 10; seed++ {
+			if n := casesToFailure(m, seed, 200); n > 0 {
+				found++
+			}
+		}
+		t.Logf("small-int climb (8x IntRange(0,100) >= 780): found %d/10 seeds in 200 cases", found)
+		if found < 9 {
+			t.Fatalf("found %d/10 seeds; want >= 9", found)
+		}
+	})
+
+	t.Run("never_climbs_op_selector", func(t *testing.T) {
+		m := Machine[*int]{
+			MaxOps: 10,
+			Init:   func(*T) *int { return new(int) },
+			Ops: []Op[*int]{
+				{Name: "a", Apply: func(_ *T, n *int) { *n++ }},
+				{Name: "b", Apply: func(_ *T, n *int) { *n += 2 }},
+				{Name: "c", Apply: func(_ *T, n *int) { *n += 3 }},
+				{Name: "d", Apply: func(_ *T, n *int) { *n += 4 }},
+			},
+		}
+		// All ops have 0 args, so EVERY choice in log.choices is an op selector.
+		data := []byte{0, 1, 2, 3, 0, 1, 2, 3}
+		log := new(choiceLog)
+		m.exec1(data, nil, log)
+		if len(log.choices) == 0 {
+			t.Fatal("expected op-selector choices in log")
+		}
+		sel := opSelectors(log)
+		if len(sel) != len(log.choices) {
+			t.Fatalf("opSelectors = %d, choices = %d; want all choices to be selectors", len(sel), len(log.choices))
+		}
+		s := newSearch(1, 100)
+		s.best["score"] = scored{data: data, log: log, score: 1}
+		if _, ok := s.step("score"); ok {
+			t.Fatal("climb stepped an op-selector choice; want op selectors skipped")
+		}
+	})
 }
