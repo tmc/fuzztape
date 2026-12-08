@@ -452,3 +452,47 @@ func TestClimbSmallIntAndSkipsOpSelector(t *testing.T) {
 		}
 	})
 }
+
+// TestSearchFullLengthStatefulTapes verifies that stateful random tapes reach
+// MaxOps on ~90% of random cases (>= 80%) rather than running out early.
+func TestSearchFullLengthStatefulTapes(t *testing.T) {
+	m := Machine[*int]{
+		MaxOps: 50,
+		Init:   func(*T) *int { return new(int) },
+		Ops: []Op[*int]{
+			NewOp("set", IntRange(0, 100), func(_ *T, n *int, _ int) { *n++ }),
+			NewOp("add", IntRange(0, 100), func(_ *T, n *int, _ int) { *n++ }),
+			{Name: "pair", Apply: func(ft *T, n *int) {
+				_ = IntRange(0, 100)(ft.Tape)
+				_ = IntRange(0, 100)(ft.Tape)
+				*n++
+			}},
+			{Name: "nop", Apply: func(_ *T, n *int) { *n++ }},
+		},
+	}
+	const cases = 80
+	s := newSearch(11, cases)
+	s.maxOps = m.MaxOps
+	total, hitMax := 0, 0
+	hunt(s, cases, func(_ int, data []byte) (map[string]float64, *choiceLog, bool, bool) {
+		log := &choiceLog{swarm: swarmFor(s, m.Ops)}
+		r := m.exec1(data, nil, log)
+		if r.Failure != nil {
+			t.Fatalf("unexpected failure: %v", r.Failure)
+		}
+		if s.random {
+			total++
+			if len(r.Records) == m.MaxOps {
+				hitMax++
+			}
+		}
+		return r.targets, log, true, true
+	})
+	t.Logf("stateful random cases: hitMax=%d/%d (%.1f%%)", hitMax, total, 100*float64(hitMax)/float64(max(total, 1)))
+	if total < 20 {
+		t.Fatalf("too few random cases: %d", total)
+	}
+	if hitMax*100 < total*80 {
+		t.Errorf("hitMax = %d/%d (%.1f%%); want >= 80%%", hitMax, total, 100*float64(hitMax)/float64(total))
+	}
+}

@@ -68,6 +68,11 @@ const maxMutant = 4096
 // Overridden in tests for ablation.
 var climbSmallIntEnabled = true
 
+// fullTapeEnabled controls whether stateful random tapes target ~90% MaxOps
+// with headroom in adaptTapeLen (vs 2/3 without headroom). Overridden in tests
+// for ablation.
+var fullTapeEnabled = true
+
 // A search generates the inputs [Machine.Run] tries.
 //
 // Until some input reports a [T.Target] score, every input is drawn from
@@ -221,8 +226,14 @@ func (s *search) next() []byte {
 	}
 	s.random = true
 	n := 16 + s.cases.Intn(496)
-	if s.tapeMax > n && s.randCount%3 != 0 {
-		n = min(maxMutant, s.tapeMax)
+	if s.tapeMax > n {
+		if fullTapeEnabled {
+			if s.randCount%10 != 0 {
+				n = min(maxMutant, s.tapeMax)
+			}
+		} else if s.randCount%3 != 0 {
+			n = min(maxMutant, s.tapeMax)
+		}
 	}
 	s.randCount++
 	data := make([]byte, n)
@@ -303,6 +314,15 @@ func (s *search) adaptTapeLen(dataLen int, log *choiceLog) {
 	}
 	targetOps := min(s.maxOps, 64)
 	ranOut := used >= dataLen || (len(log.choices) > 0 && log.choices[len(log.choices)-1].over)
+	if fullTapeEnabled {
+		bytesPerOp := (used + ops - 1) / ops
+		est := targetOps * bytesPerOp
+		need := min(est+est/4+64, maxMutant)
+		if ops < targetOps && ranOut || need > s.tapeMax {
+			s.tapeMax = max(s.tapeMax, need)
+		}
+		return
+	}
 	if ops < targetOps && ranOut {
 		bytesPerOp := (used + ops - 1) / ops
 		need := min(targetOps*bytesPerOp+32, maxMutant)
