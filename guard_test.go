@@ -51,7 +51,7 @@ func TestRecordedOpArgsInAppliedAndDrawReport(t *testing.T) {
 	if tr := m.Trace(t, data); len(tr) == 0 || !strings.HasPrefix(tr[0], "add(") {
 		t.Errorf("Trace = %q, want add(<arg>) first", tr)
 	}
-	if rep := m.draws(t, data); !strings.Contains(rep, "op 0 add(") {
+	if rep, _ := m.draws(t, data); !strings.Contains(rep, "op 0 add(") {
 		t.Errorf("draws report missing recorded args:\n%s", rep)
 	}
 }

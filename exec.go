@@ -580,7 +580,7 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 	t.record = func(args string) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if e.record != nil {
+		if e.phase == PhaseApply && e.record != nil {
 			e.record.Args = args
 		}
 	}

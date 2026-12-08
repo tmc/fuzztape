@@ -476,7 +476,7 @@ func TestDrawsIncludesShrunkNotes(t *testing.T) {
 		MaxOps: 1,
 	}
 	// Byte 0 selects op 0, byte 2 selects boundary 99 for IntN(100).
-	report := m.draws(t, []byte{0, 2})
+	report, _ := m.draws(t, []byte{0, 2})
 	if !strings.Contains(report, "\n\tnotes:\n\t  drew value=99") {
 		t.Errorf("draws report missing the Logf note:\n%s", report)
 	}

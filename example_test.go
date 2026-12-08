@@ -2,6 +2,7 @@ package fuzztape_test
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -114,6 +115,32 @@ func ExampleNewRecordedOp() {
 	// Output:
 	// push 5
 	// push 8
+}
+
+// An op built with OpOver picks its argument from the state, which a
+// render function written before the state exists cannot see. The op
+// names what it did with Record instead.
+func ExampleT_RecordArgs() {
+	type inbox struct{ unread []string }
+	m := fuzztape.Machine[*inbox]{
+		Init: func(*fuzztape.T) *inbox {
+			return &inbox{unread: []string{"alice", "bob", "carol"}}
+		},
+		Ops: []fuzztape.Op[*inbox]{
+			fuzztape.OpOver("read", func(b *inbox) []string { return b.unread },
+				func(t *fuzztape.T, b *inbox, from string) {
+					t.RecordArgs(from)
+					b.unread = slices.DeleteFunc(b.unread, func(s string) bool { return s == from })
+				}),
+		},
+		MaxOps: 2,
+	}
+	for _, r := range m.Exec([]byte{0, 1, 0, 1}).Records {
+		fmt.Println(r.Name, r.Args)
+	}
+	// Output:
+	// read bob
+	// read carol
 }
 
 // Exec runs an input outside a test: it returns the decoded history and

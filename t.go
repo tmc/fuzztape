@@ -150,6 +150,17 @@ func (t *T) Logf(format string, args ...any) {
 	t.report.Logf(format, args...)
 }
 
+// RecordArgs sets the text [Machine.Exec] reports in the current op's
+// [Record.Args], replacing any text recorded earlier in the op. It is
+// for ops whose argument depends on the state, such as those [OpOver]
+// returns, which [NewRecordedOp] cannot render. Called from Init or
+// Check, it does nothing.
+func (t *T) RecordArgs(args string) {
+	if t.record != nil {
+		t.record(args)
+	}
+}
+
 // Helper marks the calling function as a helper. A failure reported
 // inside a helper is attributed to the helper's caller in the identity
 // that shrinking preserves, so two ops that fail through one shared

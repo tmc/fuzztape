@@ -77,9 +77,7 @@ func NewRecordedOp[S, A any](name string, g Gen[A], render func(A) string, apply
 		Name: name,
 		Apply: func(t *T, s S) {
 			v := g(t.Tape)
-			if t.record != nil {
-				t.record(render(v))
-			}
+			t.RecordArgs(render(v))
 			apply(t, s, v)
 		},
 	}
@@ -166,6 +164,17 @@ type Machine[S any] struct {
 	// pass, which fail a machine that passes by testing almost nothing.
 	// The zero value enables them all; see [Health].
 	Health Health
+	// OnFailure, if non-nil, is called by [Machine.Run] for each failure
+	// it reports, with the shrunk failing input and the [Result] of
+	// executing it, after the input is saved and before Run fails the
+	// test. Use it to turn the input into something to keep, such as a
+	// regression test written with the repro package or a script that
+	// replays it outside the machine.
+	//
+	// If the test's deadline leaves no time to execute the input again,
+	// r is the zero Result. [Machine.Fuzz] does not call OnFailure:
+	// go test minimizes and saves its own failures.
+	OnFailure func(t *testing.T, data []byte, r Result)
 }
 
 // validate checks that m's configuration is well-formed before executing
@@ -497,14 +506,18 @@ func (m Machine[S]) reportFailure(t *testing.T, data []byte, found *Failure, w *
 		t.Logf("fuzztape: saved failing input to %s", path)
 	}
 	var report string
+	var r Result
 	if td, ok := t.Deadline(); !fits(time.Now(), td, ok, cost) {
 		t.Logf("fuzztape: no time left before the test's deadline to report the draws")
 	} else {
-		report = m.draws(t, data)
+		report, r = m.draws(t, data)
 		t.Log(report)
 	}
 	if artifactsEnabled() {
 		writeArtifacts(t, data, report)
+	}
+	if m.OnFailure != nil {
+		m.OnFailure(t, data, r)
 	}
 }
 
@@ -539,9 +552,10 @@ func artifactsEnabled() bool {
 // draws executes data once more with a choice log attached and renders
 // what each op drew and what the sequence logged. The execution reports nothing to t: the failure it
 // reproduces has already been reported, by the case that found it.
-func (m Machine[S]) draws(t *testing.T, data []byte) string {
+func (m Machine[S]) draws(t *testing.T, data []byte) (string, Result) {
 	log := &choiceLog{sites: []site{}, notes: new([]string)}
-	return drawReport(data, log, m.execT(t, data, nil, nil, log))
+	r := m.execT(t, data, nil, nil, log)
+	return drawReport(data, log, r), r
 }
 
 // execT executes data as exec1 does, reporting nothing to t, and under
