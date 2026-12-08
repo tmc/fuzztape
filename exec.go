@@ -542,6 +542,7 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		t.closeSpans(0)
 		if t.log != nil {
 			t.log.swarm = nil
+			t.log.bias = nil
 			if len(e.result.targetOps) > 0 {
 				e.mu.Lock()
 				t.log.targetOps = e.result.targetOps

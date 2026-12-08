@@ -91,6 +91,11 @@ type choiceLog struct {
 	// biases op-selector bytes in-place toward a per-case op subset. Always
 	// nil during Exec, Fuzz, Replay, and shrinking.
 	swarm *swarmState
+
+	// bias, when non-nil during fresh random case generation in Machine.Run,
+	// biases value bytes in-place using standard Tape encodings. Always nil
+	// during Exec, Fuzz, Replay, and shrinking.
+	bias *genBias
 }
 
 // begin starts recording a choice. It returns the choice's offset and

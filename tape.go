@@ -83,6 +83,9 @@ func (t *Tape) Byte() byte {
 	if t.log == nil {
 		return t.next()
 	}
+	if t.log.bias != nil {
+		t.log.bias.rewriteCharByte(t)
+	}
 	off, was := t.begin()
 	b := t.next()
 	t.end(off, was, byteChoice, 0, uint64(b))
@@ -157,6 +160,9 @@ func (t *Tape) IntN(n int) int {
 	}
 	if t.log == nil {
 		return t.intN(n)
+	}
+	if t.log.bias != nil {
+		t.log.bias.rewriteIntN(t, n)
 	}
 	off, was := t.begin()
 	v := t.intN(n)

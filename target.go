@@ -112,6 +112,7 @@ type search struct {
 	cases  *rand.Rand
 	mut    *rand.Rand
 	swarm  *rand.Rand
+	bias   *rand.Rand
 	iters  int
 	n      int
 	turn   int
@@ -162,6 +163,7 @@ func newSearch(seed int64, iters int) *search {
 		cases:     rand.New(rand.NewSource(seed)),
 		mut:       rand.New(rand.NewSource(seed ^ 0x5eed7a26e7)),
 		swarm:     rand.New(rand.NewSource(seed ^ 0x57a2a11)),
+		bias:      rand.New(rand.NewSource(seed ^ 0x61a5b1a5)),
 		iters:     iters,
 		maxOps:    64,
 		best:      make(map[string]scored),
