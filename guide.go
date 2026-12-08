@@ -1,0 +1,363 @@
+package fuzztape
+
+import (
+	"fmt"
+	"math/rand"
+	"runtime"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+// Coverage guidance.
+//
+// When the test binary was compiled with -gcflags=<pkgs>=-d=libfuzzer,
+// the compiler gives every edge in those packages an 8-bit counter, and
+// sancov.go reads them. Machine.Run then keeps each passing case that
+// reached an edge no earlier case did, and spends part of its budget on
+// mutants of those cases. A binary built with -cover but no counters
+// (sancov.go compiled out) falls back to testing.Coverage, which rises
+// exactly when a case covers a new statement.
+//
+// Guidance only chooses which inputs to try. It never changes how an
+// input decodes: replaying a saved input and shrinking a failing one
+// read no counters, so a failure found by a guided run replays, and
+// shrinks, the same in a plain build.
+
+// The guide's view of the build. Tests replace these.
+var (
+	edgeCounters   = sancovCounters
+	countersLinked = sancovLinked
+	coverMode      = testing.CoverMode
+	coverage       = testing.Coverage
+)
+
+// guideToken is held by the Run that is using the process's counters.
+// The counters are global, so two Runs at once would read each other's
+// edges; the second runs unguided.
+var guideToken atomic.Bool
+
+// testHookGuideRead, if non-nil, is called on every read of the counters.
+var testHookGuideRead func()
+
+// A guide directs Run's search toward inputs that reach new code.
+type guide struct {
+	counters []byte  // edge counters; nil when guided by coverage
+	seen     []byte  // per counter, 1 once some case hit it
+	flaky    []byte  // per counter, 1 if it changed between identical runs
+	masked   int     // number of flaky counters
+	edges    int     // distinct unmasked edges seen
+	cover    float64 // the last testing.Coverage
+
+	rng    *rand.Rand
+	corpus []scored // passing inputs that reached new code, in order
+
+	cases    int // cases observed
+	admitted int // cases kept for reaching new code
+	gcflags  string
+}
+
+// guideSalt separates the guide's random stream from the case stream.
+const guideSalt = 0x6c1de5a7
+
+// newGuide returns the guide a Run with seed should use, or nil, with a
+// line to log saying why guidance is off when the build asked for it.
+// exec runs an input without reporting to the test; newGuide runs a
+// calibration input through it to find edges that vary between
+// identical runs.
+func newGuide(seed int64, exec func([]byte)) (g *guide, why string) {
+	gcflags, requested := guidanceRequested()
+	counters := edgeCounters()
+	fallback := len(counters) == 0 && !countersLinked && coverMode() != ""
+	if len(counters) == 0 && !fallback {
+		switch {
+		case !requested:
+			return nil, ""
+		case !countersLinked:
+			return nil, fmt.Sprintf("fuzztape: built with -d=libfuzzer, but this fuzztape reads edge counters only on go1.26 and go1.27, not %s; running unguided", runtime.Version())
+		}
+		return nil, fmt.Sprintf("fuzztape: built with -gcflags=%s, but no edge counters are linked: the instrumented code was inlined into an uninstrumented package, or nothing instrumented is reachable; running unguided. Instrument the test's own package too, e.g. -gcflags=<module>/...=-d=libfuzzer", gcflags)
+	}
+	if !guideToken.CompareAndSwap(false, true) {
+		return nil, "fuzztape: another Run in this process is using the edge counters (t.Parallel?); counters are process-wide, so this Run runs unguided"
+	}
+	if engineInstrumented(counters) {
+		guideToken.Store(false)
+		return nil, selfInstrumented(gcflags)
+	}
+	g = &guide{
+		rng:     rand.New(rand.NewSource(seed ^ guideSalt)),
+		gcflags: gcflags,
+	}
+	if fallback {
+		g.cover = coverage()
+		return g, ""
+	}
+	g.counters = counters
+	g.seen = make([]byte, len(counters))
+	g.flaky = make([]byte, len(counters))
+	g.calibrate(exec)
+	return g, ""
+}
+
+// selfInstrumented returns the line newGuide logs when fuzztape's own
+// code is instrumented. With no -d=libfuzzer in the recorded -gcflags,
+// go test -fuzz did it, which instruments every package for its own
+// engine; that is no mistake to point out.
+func selfInstrumented(gcflags string) string {
+	if !strings.Contains(gcflags, "-d=libfuzzer") {
+		return "fuzztape: fuzztape's own code is instrumented, as go test -fuzz does; running unguided"
+	}
+	return fmt.Sprintf("fuzztape: fuzztape's own code is instrumented (-gcflags=%s), so its counters would follow the search, not the system under test; running unguided. Instrument only your module's packages, e.g. -gcflags=<module>/...=-d=libfuzzer", gcflags)
+}
+
+// release lets another Run guide.
+func (g *guide) release() {
+	guideToken.Store(false)
+}
+
+// calibrate runs one random input three times. The first run's edges
+// include one-time initialization; any counter that differs between the
+// other two depends on something besides the input — goroutine
+// scheduling, map order, timers — and is masked, as AFL does. Every edge
+// calibration reached counts as seen, so it is not new to the first case.
+func (g *guide) calibrate(exec func([]byte)) {
+	data := make([]byte, 256)
+	g.rng.Read(data)
+	var runs [3][]byte
+	for i := range runs {
+		g.begin()
+		exec(slices.Clone(data))
+		runs[i] = slices.Clone(g.read())
+	}
+	for i := range g.counters {
+		if (runs[1][i] == 0) != (runs[2][i] == 0) {
+			g.flaky[i] = 1
+			g.masked++
+		}
+	}
+	for _, r := range runs {
+		g.novel(r)
+	}
+}
+
+// begin prepares to observe one input.
+func (g *guide) begin() {
+	if g.counters != nil {
+		clear(g.counters)
+	}
+}
+
+// read returns the counters as the last input left them.
+func (g *guide) read() []byte {
+	if testHookGuideRead != nil {
+		testHookGuideRead()
+	}
+	return g.counters
+}
+
+// novel records the edges hit in counters and returns how many are new.
+func (g *guide) novel(counters []byte) int {
+	n := 0
+	for i, c := range counters {
+		if c != 0 && g.seen[i] == 0 && g.flaky[i] == 0 {
+			g.seen[i] = 1
+			n++
+		}
+	}
+	g.edges += n
+	return n
+}
+
+// end observes the input begin prepared for: data, which decoded to log,
+// and passed if ok. A failing input is not read: Run is about to shrink
+// it, and the counters guide only the search.
+func (g *guide) end(data []byte, log *choiceLog, ok bool) {
+	if !ok {
+		return
+	}
+	g.cases++
+	var fresh bool
+	if g.counters == nil {
+		if testHookGuideRead != nil {
+			testHookGuideRead()
+		}
+		c := coverage()
+		fresh = c > g.cover
+		g.cover = max(g.cover, c)
+	} else {
+		fresh = g.novel(g.read()) > 0
+	}
+	if !fresh {
+		return
+	}
+	g.admitted++
+	if log != nil {
+		if used := log.consumed(); used > 0 && used < len(data) {
+			data = data[:used]
+		}
+	}
+	e := scored{data: slices.Clone(data), log: log}
+	if len(g.corpus) < maxGuideCorpus {
+		g.corpus = append(g.corpus, e)
+	} else {
+		g.corpus[g.rng.Intn(len(g.corpus))] = e
+	}
+}
+
+const maxGuideCorpus = 256
+
+// next returns an input derived from one that reached new code, or false
+// to let the search draw one of its own. Half the time it returns a
+// mutant of a kept input, favoring recent ones, which reached the
+// deepest states so far.
+func (g *guide) next() ([]byte, bool) {
+	if len(g.corpus) == 0 || g.rng.Intn(2) == 0 {
+		return nil, false
+	}
+	e := g.corpus[g.rng.Intn(len(g.corpus))]
+	if g.rng.Intn(2) == 0 {
+		e = g.corpus[len(g.corpus)-1-g.rng.Intn(min(4, len(g.corpus)))]
+	}
+	switch g.rng.Intn(4) {
+	case 0:
+		return extendTail(g.rng, e.data, e.log), true
+	case 1:
+		if d, ok := spliceSpans(g.rng, e.data, e.log); ok {
+			return d, true
+		}
+	case 2:
+		if d, ok := mutateChoice(g.rng, e.data, e.log); ok {
+			return d, true
+		}
+	}
+	return mutate(g.rng, e.data), true
+}
+
+// extendTail keeps data up to the start of one of its ops and appends
+// fresh random bytes, so an op sequence that reached a new state goes on
+// from there with different ops.
+func extendTail(rng *rand.Rand, data []byte, log *choiceLog) []byte {
+	cut := len(data)
+	if log != nil {
+		var starts []int
+		for k, s := range log.spans {
+			if s.depth == 0 && !(k == 0 && s.label == "Init") && s.start < len(log.choices) {
+				starts = append(starts, log.choices[s.start].off)
+			}
+		}
+		if len(starts) > 0 && rng.Intn(2) == 0 {
+			cut = min(cut, starts[len(starts)/2+rng.Intn(len(starts)-len(starts)/2)])
+		}
+	}
+	tail := make([]byte, 8+rng.Intn(128))
+	rng.Read(tail)
+	out := slices.Concat(data[:cut], tail)
+	if len(out) > maxMutant {
+		out = out[:maxMutant]
+	}
+	return out
+}
+
+// String describes the guidance for the seed line.
+func (g *guide) String() string {
+	var b strings.Builder
+	if g.counters == nil {
+		fmt.Fprintf(&b, "-cover, %s", runtime.Version())
+	} else {
+		fmt.Fprintf(&b, "sancov %d edges, %s", len(g.counters), runtime.Version())
+	}
+	return b.String()
+}
+
+// census returns the line Run logs after its cases: how much guidance did.
+func (g *guide) census() string {
+	share := 0.0
+	if g.cases > 0 {
+		share = 100 * float64(g.admitted) / float64(g.cases)
+	}
+	s := fmt.Sprintf("fuzztape: guidance: %d of %d passing cases (%.1f%%) kept for reaching new code", g.admitted, g.cases, share)
+	if g.counters == nil {
+		return s + fmt.Sprintf("; statement coverage %.1f%%", 100*g.cover)
+	}
+	return s + fmt.Sprintf("; %d of %d edges seen, %d masked as flaky (%.1f%%)", g.edges, len(g.counters), g.masked, 100*float64(g.masked)/float64(len(g.counters)))
+}
+
+// rerun returns the go test command that reruns the guided search for
+// name and seed: it must rebuild with the same flags, or it runs a
+// different search.
+func (g *guide) rerun(name string, seed int64) string {
+	cmd := rerun(name, seed)
+	flag := "-cover"
+	if g.counters != nil {
+		flag = "-gcflags='" + g.gcflags + "'"
+	}
+	return strings.Replace(cmd, "go test ", "go test "+flag+" ", 1)
+}
+
+// guidanceRequested reports whether the binary was compiled with
+// -d=libfuzzer, and the -gcflags that asked for it.
+var guidanceRequested = sync.OnceValues(func() (string, bool) {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "", false
+	}
+	for _, s := range info.Settings {
+		if s.Key == "-gcflags" && strings.Contains(s.Value, "-d=libfuzzer") {
+			return s.Value, true
+		}
+	}
+	return "", false
+})
+
+// engineInstrumented reports whether fuzztape's own code is instrumented,
+// by running enginePing between clears of counters and looking for a
+// counter it moved. Each of three tries must move the same one, so a
+// goroutine elsewhere hitting instrumented code does not count. With no
+// counters it asks whether enginePing raises testing.Coverage instead,
+// which only its first call can: the answer is computed once.
+//
+// Generic code is compiled into the package that instantiates it, with
+// that package's flags, so Machine's methods are instrumented whenever
+// the test's own package is. That is not what this detects: it detects
+// the search itself — non-generic code in this package — being
+// instrumented, as -gcflags=all=-d=libfuzzer does.
+func engineInstrumented(counters []byte) bool {
+	if counters == nil {
+		return coverEngine()
+	}
+	var hit []int
+	for try := range 3 {
+		clear(counters)
+		enginePing(try)
+		var now []int
+		for i, c := range counters {
+			if c != 0 && (try == 0 || slices.Contains(hit, i)) {
+				now = append(now, i)
+			}
+		}
+		hit = now
+	}
+	clear(counters)
+	return len(hit) > 0
+}
+
+var coverEngine = sync.OnceValue(func() bool {
+	before := coverage()
+	enginePing(1)
+	return coverage() > before
+})
+
+// enginePing is a function of this package that does almost nothing, for
+// engineInstrumented to watch.
+//
+//go:noinline
+func enginePing(n int) int {
+	if n&1 == 0 {
+		return n / 2
+	}
+	return 3*n + 1
+}

@@ -17,6 +17,9 @@ import (
 // When this fails because the search changed on purpose, record the new
 // hashes: a seed names the same cases only within one version.
 func TestPlainRunGolden(t *testing.T) {
+	if len(edgeCounters()) > 0 || !countersLinked && coverMode() != "" {
+		t.Skip("guided build: Run's search follows coverage, so a seed names other cases")
+	}
 	tests := []struct {
 		name string
 		seed int64

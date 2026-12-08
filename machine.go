@@ -295,6 +295,32 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 // runs: a -test.run pattern selecting one case changes the mutants
 // after the cases it skips.
 //
+// A test binary compiled with -d=libfuzzer, as by
+//
+//	go test -gcflags=example.com/m/...=-d=libfuzzer
+//
+// has an edge counter for each branch of the packages it names, and
+// Run uses them with no option to set: it keeps each passing case that
+// reached an edge no earlier case did and spends part of its budget on
+// mutants of those. Name the test's own package in the pattern, not
+// only the code under test: code inlined into an uninstrumented package
+// has no counters. Do not name fuzztape, or use all=: fuzztape's search
+// would then chase its own coverage, and Run runs unguided rather than
+// do that. Past the Go releases fuzztape knows how to read the counters
+// of (go1.26 and go1.27), a binary built with -cover is guided by
+// [testing.Coverage] instead. Run says on its seed line when it is
+// guided, and logs a census of what guidance did; it logs why not when
+// the build asked for guidance and did not get it, and when another
+// guided Run in the process holds the counters, which are process-wide.
+//
+// A guided and a plain build are different builds: under guidance a
+// seed names the same cases only for the same build flags, Go release
+// and a system under test that covers the same code for the same input,
+// so a guided Run's rerun command carries its -gcflags. What a case
+// does with its input never depends on guidance: replaying saved inputs
+// and shrinking read no counters, so a failure a guided Run saves
+// replays, with the same message, in a plain build.
+//
 // Replaying the corpus here is what keeps the two modes symmetric: a
 // failure found by Run is saved as a seed, and that seed is then
 // checked by go test with no -fuzz flag, not only by the fuzz target.
@@ -327,8 +353,18 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 		}
 	}
 	seed := seedFlag.seed(t.Name())
-	t.Logf("fuzztape: seed %d (rerun: %s)", seed, rerun(t.Name(), seed))
+	g, why := newGuide(seed, func(d []byte) { m.execT(t, d, w, nil, nil) })
+	if why != "" {
+		t.Log(why)
+	}
+	if g != nil {
+		defer g.release()
+		t.Logf("fuzztape: seed %d, guided (%s) (rerun: %s)", seed, g, g.rerun(t.Name(), seed))
+	} else {
+		t.Logf("fuzztape: seed %d (rerun: %s)", seed, rerun(t.Name(), seed))
+	}
 	s := newSearch(seed, iters)
+	s.guide = g
 	if m.MaxOps > 0 {
 		s.maxOps = m.MaxOps
 	}
@@ -353,6 +389,9 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 		}
 		log := &choiceLog{swarm: sw, bias: bi}
 		var ok bool
+		if g != nil {
+			g.begin()
+		}
 		if subtests {
 			ran := false
 			ok = t.Run(name, func(t *testing.T) {
@@ -371,6 +410,9 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			r = m.execDirect(t, name, d, w, h, log)
 			ok = r.Failure == nil
 		}
+		if g != nil {
+			g.end(d, log, ok)
+		}
 		if ok {
 			if !r.hasApplied() {
 				log = nil
@@ -383,6 +425,9 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	})
 	if len(s.labels) > 0 {
 		t.Logf("fuzztape: target max %s", s)
+	}
+	if g != nil {
+		t.Log(g.census())
 	}
 	if len(fs.found) > 0 {
 		if len(fs.found) > 1 || fs.dups > 0 {

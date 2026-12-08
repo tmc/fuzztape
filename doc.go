@@ -98,6 +98,12 @@ it. Two flags change that:
     reports each failure of a different kind, where Run otherwise stops
     at the first.
 
+Compiled with -gcflags=<module>/...=-d=libfuzzer, a test binary has
+edge counters, and [Machine.Run] guides its search by them without
+being asked: it keeps the cases that reach new code and mutates them.
+Its seed line then says "guided", and a seed names the same cases only
+for the same build. Saved inputs replay the same either way.
+
 A passing random case runs without a subtest of its own, so go test -v
 prints a few lines per Run, not one per case; a failing case is
 reported in a subtest named for it, such as TestStack/case0042.

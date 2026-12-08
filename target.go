@@ -149,6 +149,10 @@ type search struct {
 
 	// noSwarm disables generation-time swarm op subsetting for this search.
 	noSwarm bool
+
+	// guide, when non-nil, offers inputs derived from cases that reached
+	// new code; see guide.go. A plain build has none.
+	guide *guide
 }
 
 type scored struct {
@@ -243,6 +247,11 @@ func (s *search) next() []byte {
 			if d, ok := mutateOps(s.mut, s.splice.data, s.splice.log, s.opPool, s.opMutMask); ok {
 				return d
 			}
+		}
+	}
+	if s.guide != nil {
+		if d, ok := s.guide.next(); ok {
+			return d
 		}
 	}
 	s.random = true
