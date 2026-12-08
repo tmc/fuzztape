@@ -4,8 +4,10 @@ import (
 	"hash/fnv"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -137,5 +139,41 @@ func TestSeedRuns(t *testing.T) {
 	if n1 != wantSeed || n2 != wantSeed || nc1 != nc2 {
 		t.Errorf("-fuzztape.seed=name: seeds %d, %d, failed at %s, %s; want seed %d both times and one case",
 			n1, n2, nc1, nc2, wantSeed)
+	}
+}
+
+// TestSeedOutsideGoTest checks that FUZZTAPE_SEED pins the cases of a
+// Run in a program that is not a go test binary, such as one calling
+// testing.Main, where -fuzztape.seed is not registered: two runs with
+// one seed draw the same values, and another seed draws others.
+func TestSeedOutsideGoTest(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+	bin := filepath.Join(t.TempDir(), "seedrun")
+	if out, err := exec.Command("go", "build", "-o", bin, "./internal/guidetest/seedrun").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	hash := func(seed string) string {
+		t.Helper()
+		cmd := exec.Command(bin, "-test.v")
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(os.Environ(), "FUZZTAPE_SEED="+seed)
+		out, err := cmd.CombinedOutput()
+		h := regexp.MustCompile(`hash [0-9a-f]+`).Find(out)
+		if err != nil || h == nil {
+			t.Fatalf("FUZZTAPE_SEED=%s seedrun: %v\n%s", seed, err, out)
+		}
+		if want := "fuzztape: seed " + seed + " (rerun: FUZZTAPE_SEED=" + seed + " "; !strings.Contains(string(out), want) {
+			t.Errorf("FUZZTAPE_SEED=%s: output lacks %q:\n%s", seed, want, out)
+		}
+		return string(h)
+	}
+	a, b, c := hash("42"), hash("42"), hash("43")
+	if a != b {
+		t.Errorf("two runs with FUZZTAPE_SEED=42 drew %s and %s", a, b)
+	}
+	if a == c {
+		t.Errorf("FUZZTAPE_SEED=42 and 43 both drew %s", a)
 	}
 }

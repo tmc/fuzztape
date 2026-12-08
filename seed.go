@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"hash/fnv"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,14 +15,22 @@ import (
 
 // seedFlag is registered only in a test binary, so that a program that
 // imports the package for Machine.Exec does not find a fuzztape flag on
-// its command line.
+// its command line. A program that runs tests some other way, through
+// testing.Main, takes the same values from $FUZZTAPE_SEED instead; a
+// malformed one is reported by the first Run, in seedErr.
 var seedFlag = func() *seedValue {
 	v := new(seedValue)
 	if testing.Testing() {
 		flag.Var(v, "fuzztape.seed", "seed for fuzztape Machine.Run case generation: an integer, \"random\" (the default) for a fresh one per run, or \"name\" to derive it from the test name")
+	} else if s := os.Getenv("FUZZTAPE_SEED"); s != "" {
+		if err := v.Set(s); err != nil {
+			seedErr = fmt.Errorf("fuzztape: FUZZTAPE_SEED=%s: %v", s, err)
+		}
 	}
 	return v
 }()
+
+var seedErr error
 
 // A seedValue is the -fuzztape.seed flag. Its zero value, the flag
 // unset, draws a fresh seed for each Run, as "random" does.
@@ -78,8 +87,12 @@ func (v *seedValue) seed(name string) int64 {
 }
 
 // rerun returns the go test command line that reruns the top-level test
-// of the test named name with seed.
+// of the test named name with seed, or outside a test binary the command
+// that reruns this program with it.
 func rerun(name string, seed int64) string {
+	if !testing.Testing() {
+		return fmt.Sprintf("FUZZTAPE_SEED=%d %s", seed, os.Args[0])
+	}
 	top, _, _ := strings.Cut(name, "/")
 	return fmt.Sprintf("go test -run '^%s$' -fuzztape.seed=%d", regexp.QuoteMeta(top), seed)
 }

@@ -289,6 +289,9 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 // -fuzztape.seed=N pins it. -fuzztape.seed=name derives the seed from
 // the test's name instead, so the test draws the same inputs on every
 // run, for a team that wants a deterministic gate on each change.
+// A program that is not a go test binary, such as one that runs its
+// tests through testing.Main, has no -fuzztape.seed flag; it takes the
+// same values from the FUZZTAPE_SEED environment variable.
 // A machine that calls [T.Target] gets mutants made from what earlier
 // cases decoded to, so for it a seed names the same cases only if it
 // decodes an input the same way every time, and only when every case
@@ -356,6 +359,9 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			t.Logf("fuzztape: -short: scaling %d cases to %d", iters, n)
 			iters = n
 		}
+	}
+	if seedErr != nil {
+		t.Fatal(seedErr)
 	}
 	seed := seedFlag.seed(t.Name())
 	g, why := newGuide(seed, func(d []byte) { m.execT(t, d, w, nil, nil) })
