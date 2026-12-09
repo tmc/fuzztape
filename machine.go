@@ -774,7 +774,7 @@ func (m Machine[S]) Replay(t *testing.T, data []byte) bool {
 // its Records. For a Bubble machine, call Exec inside a bubble:
 // synctest.Test(t, func(*testing.T) { res = m.Exec(data) }); a
 // goroutine the input leaves blocked then panics out of synctest.Test,
-// where Trace reported it on t. Trace will be removed in v0.5.0.
+// where Trace reported it on t. Trace will be removed in v0.7.0.
 func (m Machine[S]) Trace(t *testing.T, data []byte) []string {
 	var applied []string
 	t.Run("trace", func(t *testing.T) {
@@ -825,7 +825,7 @@ func (m Machine[S]) runOpsMaybeBubbled(t *testing.T, data []byte, applied *[]str
 // same offsets. For a Bubble machine, call Exec inside a bubble:
 // synctest.Test(t, func(*testing.T) { res = m.Exec(data) }); a
 // goroutine the input leaves blocked then panics out of synctest.Test,
-// where Splits reported it on t. Splits will be removed in v0.5.0.
+// where Splits reported it on t. Splits will be removed in v0.7.0.
 func (m Machine[S]) Splits(t *testing.T, data []byte) []int {
 	var splits []int
 	t.Run("splits", func(t *testing.T) { m.runTape(t, data, false, &splits, nil, nil, nil, nil) })
