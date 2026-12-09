@@ -15,7 +15,9 @@ import (
 // The checks follow Hypothesis's health checks (hypothesis.HealthCheck:
 // filter_too_much, data_too_large), adapted to a machine, where
 // [T.Rejectf] abandons one op rather than the whole case. Run classifies
-// each random case as exactly one of:
+// each random case as exactly one of the kinds below. Under coverage
+// guidance, a case the guide derived from an earlier input inherits its
+// op selections and is not counted.
 //
 //   - overrun: the input ran out during Init or the first selected op,
 //     or Init consumed all of it, so not even one op decoded from input

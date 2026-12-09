@@ -124,6 +124,7 @@ type search struct {
 	splice  scored
 	splices int
 	random  bool // whether the last input returned was a random one
+	guided  bool // whether the guide supplied the last input returned
 
 	// spliceAlways makes span mutants before any input has scored.
 	// It is for tests and benchmarks of splicing.
@@ -217,6 +218,7 @@ func (s *search) next() []byte {
 	i := s.n
 	s.n++
 	s.random = false
+	s.guided = false
 	s.climbing = nil
 	if len(s.labels) > 0 && i >= s.iters/4 && s.mut.Intn(4) != 0 {
 		label := s.labels[s.turn%len(s.labels)]
@@ -251,6 +253,7 @@ func (s *search) next() []byte {
 	}
 	if s.guide != nil {
 		if d, ok := s.guide.next(); ok {
+			s.guided = true
 			return d
 		}
 	}

@@ -403,22 +403,30 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 		if g != nil {
 			g.begin()
 		}
+		// An input the guide derived from an earlier one inherits its
+		// op selections, so it says nothing about how the machine's ops
+		// are selected: the health census counts only the search's own.
+		ch := h
+		if s.guided {
+			ch = nil
+		}
 		if subtests {
 			ran := false
 			ok = t.Run(name, func(t *testing.T) {
 				ran = true
-				m.runTape(t, d, true, nil, &r, w, h, log)
+				m.runTape(t, d, true, nil, &r, w, ch, log)
 			})
 			// A case -test.run filtered out never ran: it is not a case
 			// that applied no op, and counting it as one fails the health
 			// of a run that replays only its seeds.
-			if ran {
-				h.endCase()
-			} else {
+			switch {
+			case !ran:
 				h.filtered++
+			case ch != nil:
+				h.endCase()
 			}
 		} else {
-			r = m.execDirect(t, name, d, w, h, log)
+			r = m.execDirect(t, name, d, w, ch, log)
 			ok = r.Failure == nil
 		}
 		if g != nil {
@@ -470,7 +478,9 @@ func (m Machine[S]) execDirect(t *testing.T, name string, data []byte, w *watchd
 		}
 	}()
 	r := m.execTHealth(t, data, w, nil, h, log)
-	h.endCase()
+	if h != nil {
+		h.endCase()
+	}
 	returned = true
 	if r.Failure == nil {
 		return r

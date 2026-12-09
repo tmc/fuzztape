@@ -43,6 +43,9 @@ var guideToken atomic.Bool
 // testHookGuideRead, if non-nil, is called on every read of the counters.
 var testHookGuideRead func()
 
+// testHookGuideNext, if non-nil, replaces the guide's choice of input.
+var testHookGuideNext func() ([]byte, bool)
+
 // A guide directs Run's search toward inputs that reach new code.
 type guide struct {
 	counters []byte  // edge counters; nil when guided by coverage
@@ -247,6 +250,9 @@ const cmpShare = 4
 // a mutant of a kept input, favoring recent ones, which reached the
 // deepest states so far.
 func (g *guide) next() ([]byte, bool) {
+	if testHookGuideNext != nil {
+		return testHookGuideNext()
+	}
 	turn := g.turns
 	g.turns++
 	if len(g.queue) > 0 && turn%cmpShare == 0 {

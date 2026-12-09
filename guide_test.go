@@ -301,6 +301,33 @@ func TestComparisonsTriedOnce(t *testing.T) {
 	}
 }
 
+// TestGuidedCasesNotInHealthCensus checks that inputs the guide supplies,
+// which inherit their op selections from earlier inputs, do not count in
+// the health census: a guide that offers only op a's sequences must not
+// fail the Run with "b never selected".
+func TestGuidedCasesNotInHealthCensus(t *testing.T) {
+	if os.Getenv("FUZZTAPE_GUIDE") == "census" {
+		useFakeCounters()
+		testHookGuideNext = func() ([]byte, bool) { return make([]byte, 16), true }
+		Machine[*int]{
+			Init: func(*T) *int { return new(int) },
+			Ops: []Op[*int]{
+				{Name: "a", Apply: func(*T, *int) {}},
+				{Name: "b", Apply: func(*T, *int) {}},
+			},
+			MaxOps: 4,
+		}.Run(t, 200)
+		return
+	}
+	out, ok := guideChild(t, "TestGuidedCasesNotInHealthCensus", "census", "-fuzztape.seed=1")
+	if !ok || strings.Contains(out, "never selected") {
+		t.Fatalf("guided Run failed its health check on the guide's inputs; output:\n%s", out)
+	}
+	if !strings.Contains(out, ", guided (sancov 64 edges") {
+		t.Fatalf("child ran unguided; output:\n%s", out)
+	}
+}
+
 // TestComparisonsTriedBounded checks that the comparisons a Run has tried
 // are forgotten once there are maxCmpTried of them, so memory stays bounded.
 func TestComparisonsTriedBounded(t *testing.T) {
