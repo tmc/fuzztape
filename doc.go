@@ -170,7 +170,8 @@ testing nothing.
     for contracts that allow more than one correct state.
 
 Command fuzztape runs every fuzz target in a module, which go test
-cannot: -fuzz takes one target in one package per invocation.
+cannot: -fuzz takes one target in one package per invocation. Its test
+subcommand runs go test built for coverage-guided [Machine.Run].
 
 # Go version
 

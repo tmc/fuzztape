@@ -81,8 +81,9 @@ run's health and fails a machine that tested almost nothing: most cases
 rejected, most inputs exhausted before the first op, or an op that
 never applied. `Machine.Health` sets the thresholds.
 
-Under `go test -short`, `Run` runs a fifth of its random cases (at least
-20) and still replays every saved input.
+Under `go test -short`, a `Run` of more than 50 random cases runs a
+fifth of them, but no fewer than 20 or `Health.MinCases`, and still
+replays every saved input.
 
 `Run` seeds its cases from the clock and logs the seed with the command
 that reruns it:
@@ -145,6 +146,9 @@ Each addresses one way a stateful test can pass while testing nothing.
   answers, such as what a log may hold after a crash, stated as the
   spec's next-state relation instead of a hand-written search.
 
+Experimental packages, with no compatibility promise, live in
+[fuzztape-exp](https://github.com/tmc/fuzztape-exp).
+
 ## Command
 
 `go test -fuzz` fuzzes exactly one target, in one package, per
@@ -157,7 +161,16 @@ go install github.com/tmc/fuzztape/cmd/fuzztape@latest
 fuzztape list             # every target in the module
 fuzztape run -time 5m     # each one, in turn, with its own budget
 fuzztape matrix           # JSON for a GitHub Actions matrix
+fuzztape test ./...       # go test, built for coverage-guided Run
 ```
+
+`fuzztape test` takes go test's flags and packages and runs go test
+with the current module's packages compiled with
+`-d=libfuzzer` edge counters, plus an overlay that reports comparisons,
+so `Machine.Run` guides its search toward new edges and toward values
+the code compares against. Guidance needs Go 1.26 or 1.27; with any
+other Go, `fuzztape test` says so and runs go test unguided. Run
+go test directly for a build without guidance.
 
 ## Requirements
 
