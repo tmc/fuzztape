@@ -60,9 +60,10 @@
 //
 // Test runs go test with its arguments, compiled for coverage-guided
 // Machine.Run, with both kinds of guidance on: edge coverage and
-// comparisons. It instruments the current module's packages, test
-// packages included, with -gcflags=<module>/...=-d=libfuzzer, and no
-// others: not the standard library, whose counters are noise, and not
+// comparisons. It instruments the current module's packages (in a
+// go.work workspace, every workspace module's), test packages included,
+// with -gcflags=<module>/...=-d=libfuzzer, and no others: not the
+// standard library, whose counters are noise, and not
 // fuzztape, whose search must not chase its own coverage. Where the
 // toolchain's internal/fuzz/trace.go is one it knows, it also writes an
 // -overlay that sends the comparisons the build traces to fuzztape,
@@ -495,7 +496,9 @@ func guidedTest(args []string) int {
 		fmt.Fprintf(os.Stderr, "fuzztape: go list -m: %v\n", err)
 		return 1
 	}
-	module := strings.TrimSpace(string(out))
+	// In a go.work workspace go list -m prints every workspace module,
+	// one per line, and each is instrumented.
+	modules := strings.Fields(string(out))
 	out, err = exec.Command("go", "env", "GOROOT", "GOMODCACHE", "GOVERSION").Output()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fuzztape: go env: %v\n", err)
@@ -522,7 +525,7 @@ func guidedTest(args []string) int {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "fuzztape: no comparison guidance: %v\n", err)
 		}
-		goArgs = guidedTestArgs(module, overlay, args)
+		goArgs = guidedTestArgs(modules, overlay, args)
 	}
 	fmt.Fprintf(os.Stderr, "fuzztape: go %s\n", strings.Join(goArgs, " "))
 	cmd := exec.Command("go", goArgs...)
@@ -538,13 +541,16 @@ func guidedTest(args []string) int {
 }
 
 // guidedTestArgs returns the go command arguments that run go test with
-// args, instrumenting module's packages and, if overlay is not empty,
-// routing comparisons through it. In fuzztape's own module the engine
-// packages stay uninstrumented: a later -gcflags wins for the packages
-// it matches.
-func guidedTestArgs(module, overlay string, args []string) []string {
-	a := []string{"test", "-gcflags=" + module + "/...=-d=libfuzzer"}
-	if module == fuzztapeModule {
+// args, instrumenting the packages of modules and, if overlay is not
+// empty, routing comparisons through it. When fuzztape's own module is
+// among them, the engine packages stay uninstrumented: a later -gcflags
+// wins for the packages it matches.
+func guidedTestArgs(modules []string, overlay string, args []string) []string {
+	a := []string{"test"}
+	for _, m := range modules {
+		a = append(a, "-gcflags="+m+"/...=-d=libfuzzer")
+	}
+	if slices.Contains(modules, fuzztapeModule) {
 		for _, p := range enginePackages {
 			a = append(a, "-gcflags="+p+"=")
 		}

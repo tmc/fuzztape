@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tmc/fuzztape/internal/guidance"
 )
 
 // TestDiscover covers what counts as a fuzz target and what does not.
@@ -427,20 +429,25 @@ func TestRunRejectsNonPositiveTime(t *testing.T) {
 
 func TestGuidedTestArgs(t *testing.T) {
 	tests := []struct {
-		module, overlay string
-		args            []string
-		want            []string
+		modules []string
+		overlay string
+		args    []string
+		want    []string
 	}{
-		{"example.com/m", "", []string{"-run", "TestX", "./..."},
+		{[]string{"example.com/m"}, "", []string{"-run", "TestX", "./..."},
 			[]string{"test", "-gcflags=example.com/m/...=-d=libfuzzer", "-run", "TestX", "./..."}},
-		{"example.com/m", "/tmp/o.json", []string{"."},
+		{[]string{"example.com/m"}, "/tmp/o.json", []string{"."},
 			[]string{"test", "-gcflags=example.com/m/...=-d=libfuzzer", "-overlay=/tmp/o.json", "."}},
-		{fuzztapeModule, "", []string{"./internal/guidetest"},
+		{[]string{fuzztapeModule}, "", []string{"./internal/guidetest"},
 			[]string{"test", "-gcflags=github.com/tmc/fuzztape/...=-d=libfuzzer", "-gcflags=github.com/tmc/fuzztape=", "-gcflags=github.com/tmc/fuzztape/internal/fuzzfile=", "-gcflags=github.com/tmc/fuzztape/internal/guidance=", "./internal/guidetest"}},
+		{[]string{"example.com/a", "example.com/b"}, "", []string{"./..."},
+			[]string{"test", "-gcflags=example.com/a/...=-d=libfuzzer", "-gcflags=example.com/b/...=-d=libfuzzer", "./..."}},
+		{[]string{"example.com/a", fuzztapeModule}, "", []string{"./..."},
+			[]string{"test", "-gcflags=example.com/a/...=-d=libfuzzer", "-gcflags=github.com/tmc/fuzztape/...=-d=libfuzzer", "-gcflags=github.com/tmc/fuzztape=", "-gcflags=github.com/tmc/fuzztape/internal/fuzzfile=", "-gcflags=github.com/tmc/fuzztape/internal/guidance=", "./..."}},
 	}
 	for _, tt := range tests {
-		if got := guidedTestArgs(tt.module, tt.overlay, tt.args); !slices.Equal(got, tt.want) {
-			t.Errorf("guidedTestArgs(%q, %q, %q) =\n\t%q\nwant\n\t%q", tt.module, tt.overlay, tt.args, got, tt.want)
+		if got := guidedTestArgs(tt.modules, tt.overlay, tt.args); !slices.Equal(got, tt.want) {
+			t.Errorf("guidedTestArgs(%q, %q, %q) =\n\t%q\nwant\n\t%q", tt.modules, tt.overlay, tt.args, got, tt.want)
 		}
 	}
 }
@@ -506,5 +513,72 @@ esac
 	}
 	if got := strings.TrimSpace(string(args)); got != "test -run TestX ." {
 		t.Errorf("go %s; want go test -run TestX .", got)
+	}
+}
+
+// TestGuidedTestWorkspace checks that fuzztape test in a go.work
+// workspace instruments each of the workspace's modules, rather than
+// building one -gcflags pattern out of every line go list -m prints.
+// A stand-in go command passes everything to the real one except go
+// test, whose arguments it records.
+func TestGuidedTestWorkspace(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the command")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("stand-in go command is a shell script")
+	}
+	gobin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no go command")
+	}
+	out, err := exec.Command(gobin, "env", "GOVERSION").Output()
+	if err != nil {
+		t.Fatalf("go env GOVERSION: %v", err)
+	}
+	if !guidance.Supported(strings.TrimSpace(string(out))) {
+		t.Skipf("fuzztape test does not guide %s", out)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fuzztape")
+	if out, err := exec.Command(gobin, "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	fakebin := filepath.Join(dir, "bin")
+	mkdir(t, fakebin)
+	argsFile := filepath.Join(dir, "args")
+	write(t, filepath.Join(fakebin, "go"), `#!/bin/sh
+if [ "$1" = test ]; then printf '%s\0' "$@" > `+argsFile+`; exit 0; fi
+exec `+gobin+` "$@"
+`)
+	if err := os.Chmod(filepath.Join(fakebin, "go"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(dir, "ws")
+	for _, m := range []string{"a", "b"} {
+		mkdir(t, filepath.Join(ws, m))
+		write(t, filepath.Join(ws, m, "go.mod"), "module example.com/"+m+"\n\ngo 1.26\n")
+		write(t, filepath.Join(ws, m, m+".go"), "package "+m+"\n")
+	}
+	write(t, filepath.Join(ws, "go.work"), "go 1.26\n\nuse (\n\t./a\n\t./b\n)\n")
+
+	cmd := exec.Command(bin, "test", "./a/...", "./b/...")
+	cmd.Dir = ws
+	cmd.Env = append(os.Environ(),
+		"PATH="+fakebin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GOWORK="+filepath.Join(ws, "go.work"),
+		"GOFLAGS=-mod=readonly")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fuzztape test: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("go test was not run: %v", err)
+	}
+	args := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
+	for _, want := range []string{"-gcflags=example.com/a/...=-d=libfuzzer", "-gcflags=example.com/b/...=-d=libfuzzer"} {
+		if !slices.Contains(args, want) {
+			t.Errorf("go test args %q lack %q", args, want)
+		}
 	}
 }
