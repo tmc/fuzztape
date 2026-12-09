@@ -1,11 +1,14 @@
 package fuzztape
 
 import (
+	"fmt"
 	"go/build"
 	"go/build/constraint"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/tmc/fuzztape/internal/guidance"
 )
 
 // TestSancovCeiling checks the Go version ceiling on sancov.go. It fails
@@ -52,6 +55,9 @@ func TestSancovCeiling(t *testing.T) {
 				}
 				if on.Eval(set) == off.Eval(set) {
 					t.Errorf("go1.%d %s libfuzzer=%v: sancov.go builds %v and sancov_other.go builds %v; want exactly one", minor, compiler, libfuzzer, on.Eval(set), off.Eval(set))
+				}
+				if v := fmt.Sprintf("go1.%d.0", minor); compiler == "gc" && !libfuzzer && guidance.Supported(v) != on.Eval(set) {
+					t.Errorf("guidance.Supported(%q) = %v, but sancov.go builds %v there", v, guidance.Supported(v), on.Eval(set))
 				}
 			}
 		}

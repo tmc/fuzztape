@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/tmc/fuzztape/internal/guidance"
 )
 
 // Coverage guidance.
@@ -83,7 +85,7 @@ func newGuide(seed int64, exec func([]byte)) (g *guide, why string) {
 		case !requested:
 			return nil, ""
 		case !countersLinked:
-			return nil, fmt.Sprintf("fuzztape: built with -d=libfuzzer, but this fuzztape reads edge counters only on go1.26 and go1.27, not %s; running unguided", runtime.Version())
+			return nil, fmt.Sprintf("fuzztape: built with -d=libfuzzer, but this fuzztape reads edge counters only on %s, not %s; running unguided", guidance.Versions, runtime.Version())
 		}
 		return nil, fmt.Sprintf("fuzztape: built with -gcflags=%s, but no edge counters are linked: the instrumented code was inlined into an uninstrumented package, or nothing instrumented is reachable; running unguided. Instrument the test's own package too, e.g. -gcflags=<module>/...=-d=libfuzzer", gcflags)
 	}

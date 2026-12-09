@@ -59,7 +59,8 @@
 // nightly fuzzer restarts from nothing every night.
 //
 // Test runs go test with its arguments, compiled for coverage-guided
-// Machine.Run. It instruments the current module's packages, test
+// Machine.Run, with both kinds of guidance on: edge coverage and
+// comparisons. It instruments the current module's packages, test
 // packages included, with -gcflags=<module>/...=-d=libfuzzer, and no
 // others: not the standard library, whose counters are noise, and not
 // fuzztape, whose search must not chase its own coverage. Where the
@@ -67,6 +68,10 @@
 // -overlay that sends the comparisons the build traces to fuzztape,
 // which then rewrites the choices whose values a comparison saw; it
 // says why when it cannot. It prints the go command before running it.
+//
+// Guidance needs Go 1.26 or 1.27. With any other toolchain, test says
+// so and runs go test unguided. To run without comparison guidance, or
+// without any, run go test directly, with or without the -gcflags.
 package main
 
 import (
@@ -88,6 +93,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tmc/fuzztape/internal/cmpoverlay"
+	"github.com/tmc/fuzztape/internal/guidance"
 )
 
 func main() {
@@ -186,6 +192,9 @@ func usage() {
 	fuzztape run [-tags list] [-time d] [-v] [dir]
 	fuzztape matrix [-tags list] [dir]
 	fuzztape test [go test flags] [packages]
+
+fuzztape test builds with edge and comparison guidance on (Go 1.26
+and 1.27); on other Go versions it says so and runs go test unguided.
 `)
 	os.Exit(2)
 }
@@ -476,7 +485,7 @@ const fuzztapeModule = "github.com/tmc/fuzztape"
 // enginePackages are the packages fuzztape's search is built from, which
 // are never instrumented for guidance. They matter only in fuzztape's
 // own module: another module's pattern does not match them.
-var enginePackages = []string{fuzztapeModule, fuzztapeModule + "/internal/fuzzfile"}
+var enginePackages = []string{fuzztapeModule, fuzztapeModule + "/internal/fuzzfile", fuzztapeModule + "/internal/guidance"}
 
 // guidedTest runs go test with args, built for coverage guidance, and
 // returns its exit code.
@@ -487,24 +496,34 @@ func guidedTest(args []string) int {
 		return 1
 	}
 	module := strings.TrimSpace(string(out))
-	env, err := exec.Command("go", "env", "GOROOT", "GOMODCACHE").Output()
+	out, err = exec.Command("go", "env", "GOROOT", "GOMODCACHE", "GOVERSION").Output()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fuzztape: go env: %v\n", err)
 		return 1
 	}
-	goroot, gomodcache, _ := strings.Cut(strings.TrimSpace(string(env)), "\n")
-	dir, err := os.MkdirTemp("", "fuzztape-overlay")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fuzztape: %v\n", err)
+	env := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(env) != 3 {
+		fmt.Fprintf(os.Stderr, "fuzztape: go env: unexpected output %q\n", out)
 		return 1
 	}
-	defer os.RemoveAll(dir)
-	overlay, err := cmpoverlay.Write(dir, goroot, gomodcache)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fuzztape: no comparison guidance: %v\n", err)
-	}
+	goroot, gomodcache, goversion := env[0], env[1], env[2]
 
-	goArgs := guidedTestArgs(module, overlay, args)
+	goArgs := append([]string{"test"}, args...)
+	if !guidance.Supported(goversion) {
+		fmt.Fprintf(os.Stderr, "fuzztape: no guidance: this fuzztape reads edge counters only on %s, not %s; running go test unguided\n", guidance.Versions, goversion)
+	} else {
+		dir, err := os.MkdirTemp("", "fuzztape-overlay")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fuzztape: %v\n", err)
+			return 1
+		}
+		defer os.RemoveAll(dir)
+		overlay, err := cmpoverlay.Write(dir, goroot, gomodcache)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fuzztape: no comparison guidance: %v\n", err)
+		}
+		goArgs = guidedTestArgs(module, overlay, args)
+	}
 	fmt.Fprintf(os.Stderr, "fuzztape: go %s\n", strings.Join(goArgs, " "))
 	cmd := exec.Command("go", goArgs...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

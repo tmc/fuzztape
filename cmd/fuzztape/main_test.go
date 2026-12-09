@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -435,7 +436,7 @@ func TestGuidedTestArgs(t *testing.T) {
 		{"example.com/m", "/tmp/o.json", []string{"."},
 			[]string{"test", "-gcflags=example.com/m/...=-d=libfuzzer", "-overlay=/tmp/o.json", "."}},
 		{fuzztapeModule, "", []string{"./internal/guidetest"},
-			[]string{"test", "-gcflags=github.com/tmc/fuzztape/...=-d=libfuzzer", "-gcflags=github.com/tmc/fuzztape=", "-gcflags=github.com/tmc/fuzztape/internal/fuzzfile=", "./internal/guidetest"}},
+			[]string{"test", "-gcflags=github.com/tmc/fuzztape/...=-d=libfuzzer", "-gcflags=github.com/tmc/fuzztape=", "-gcflags=github.com/tmc/fuzztape/internal/fuzzfile=", "-gcflags=github.com/tmc/fuzztape/internal/guidance=", "./internal/guidetest"}},
 	}
 	for _, tt := range tests {
 		if got := guidedTestArgs(tt.module, tt.overlay, tt.args); !slices.Equal(got, tt.want) {
@@ -456,5 +457,54 @@ func TestEnginePackages(t *testing.T) {
 		if (p == fuzztapeModule || strings.HasPrefix(p, fuzztapeModule+"/")) && !slices.Contains(enginePackages, p) {
 			t.Errorf("fuzztape depends on %s, which enginePackages does not list", p)
 		}
+	}
+}
+
+// TestGuidedTestPastCeiling checks that fuzztape test on a Go release
+// fuzztape cannot guide says so and runs go test plainly, rather than
+// building with instrumentation nothing will read. A stand-in go command
+// reports go1.28 and records the arguments it is given.
+func TestGuidedTestPastCeiling(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the command")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("stand-in go command is a shell script")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fuzztape")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	fakebin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(fakebin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	argsFile := filepath.Join(dir, "args")
+	write(t, filepath.Join(fakebin, "go"), `#!/bin/sh
+case "$1" in
+list) echo example.com/m ;;
+env) printf '%s\n' "`+dir+`/goroot" "`+dir+`/gomodcache" "go1.28.0" ;;
+test) echo "$@" > `+argsFile+` ;;
+esac
+`)
+	if err := os.Chmod(filepath.Join(fakebin, "go"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "test", "-run", "TestX", ".")
+	cmd.Env = append(os.Environ(), "PATH="+fakebin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fuzztape test: %v\n%s", err, out)
+	}
+	if want := "fuzztape: no guidance: this fuzztape reads edge counters only on go1.26 and go1.27, not go1.28.0; running go test unguided"; !strings.Contains(string(out), want) {
+		t.Errorf("output does not say why guidance is off; want %q in:\n%s", want, out)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("go test was not run: %v", err)
+	}
+	if got := strings.TrimSpace(string(args)); got != "test -run TestX ." {
+		t.Errorf("go %s; want go test -run TestX .", got)
 	}
 }

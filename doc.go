@@ -102,7 +102,12 @@ Compiled with -gcflags=<module>/...=-d=libfuzzer, a test binary has
 edge counters, and [Machine.Run] guides its search by them without
 being asked: it keeps the cases that reach new code and mutates them.
 Its seed line then says "guided", and a seed names the same cases only
-for the same build. Saved inputs replay the same either way.
+for the same build. Saved inputs replay the same either way. The fuzztape
+command's test subcommand builds a test binary this way, and also turns
+on comparison guidance by default: Run then rewrites the choices whose
+values instrumented code compared against a constant or another value,
+so it gets past magic numbers and strings. Both need Go 1.26 or 1.27.
+With another Go version, "fuzztape test" says so and runs unguided.
 
 A passing random case runs without a subtest of its own, so go test -v
 prints a few lines per Run, not one per case; a failing case is
