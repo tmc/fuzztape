@@ -92,7 +92,8 @@ func (c *Conn) Reset() {
 func (c *Conn) FailRead(err error) { c.rw.FailRead(err) }
 
 // FailReadAfter arms err to be returned by the Read after n more bytes
-// have been read.
+// have been read, and by every Read after that, as a reset would be; see
+// [ReadWriter.FailReadAfter].
 func (c *Conn) FailReadAfter(n int, err error) { c.rw.FailReadAfter(n, err) }
 
 // FailWrite arms err to be returned by the next Write.

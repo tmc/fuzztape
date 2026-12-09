@@ -1,12 +1,15 @@
 package faults_test
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"math/rand/v2"
 	"testing"
+	"time"
 
 	"github.com/tmc/fuzztape"
 	"github.com/tmc/fuzztape/faults"
@@ -44,10 +47,15 @@ func TestFailReadAfter(t *testing.T) {
 			if string(got) != tt.want || !errors.Is(err, errInjected) {
 				t.Fatalf("delivered %q, then %v; want %q, then injected", got, err, tt.want)
 			}
-			// The fault is one-shot: the rest of the stream follows.
+			// The fault is sticky, as a reset is, until Reset; then the
+			// rest of the stream follows.
+			if n, err := f.Read(p); n != 0 || !errors.Is(err, errInjected) {
+				t.Fatalf("Read after the fault = %d, %v; want 0, injected", n, err)
+			}
+			f.Reset()
 			rest, err := io.ReadAll(f)
 			if err != nil || string(rest) != data[len(tt.want):] {
-				t.Fatalf("after the fault, read %q, %v; want %q", rest, err, data[len(tt.want):])
+				t.Fatalf("after Reset, read %q, %v; want %q", rest, err, data[len(tt.want):])
 			}
 		})
 	}
@@ -55,7 +63,7 @@ func TestFailReadAfter(t *testing.T) {
 
 // TestFailReadAfterArmed checks how FailReadAfter interacts with the
 // other read controls: it stays armed across an underlying EOF, FailRead
-// fires first, and nil, Reset, and its own firing disarm it.
+// fires first, and nil and Reset disarm it; firing does not.
 func TestFailReadAfterArmed(t *testing.T) {
 	var buf bytes.Buffer
 	f := &faults.ReadWriter{RW: &buf}
@@ -275,5 +283,47 @@ func TestFailReadAfterNegativeCount(t *testing.T) {
 	}
 	if got != 2 {
 		t.Errorf("FailReadAfter(2) delivered %d bytes after a negative count, want 2", got)
+	}
+}
+
+// TestFailReadAfterSticky checks that a fired FailReadAfter keeps failing.
+// A one-shot error hung bufio.Reader.ReadLine, which drops an error that
+// comes with part of a line and then reads the still-open stream again,
+// as net/http's response parser does.
+func TestFailReadAfterSticky(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	go pw.Write([]byte("HTTP/1.1 200")) // the peer stays connected
+	f := &faults.ReadWriter{RW: struct {
+		io.Reader
+		io.Writer
+	}{pr, io.Discard}}
+	f.FailReadAfter(12, errInjected)
+	br := bufio.NewReader(f)
+	done := make(chan error, 1)
+	go func() {
+		line, _, err := br.ReadLine()
+		if string(line) != "HTTP/1.1 200" || err != nil {
+			done <- fmt.Errorf("first ReadLine = %q, %v; want the partial line, nil", line, err)
+			return
+		}
+		_, _, err = br.ReadLine()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errInjected) {
+			t.Fatalf("second ReadLine error = %v, want %v", err, errInjected)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second ReadLine hung: the fault fired once and the reader went back to the open stream")
+	}
+	if _, err := f.Read(make([]byte, 1)); !errors.Is(err, errInjected) {
+		t.Errorf("Read after the fault = %v, want %v", err, errInjected)
+	}
+	f.Reset()
+	go pw.Write([]byte("!"))
+	if n, err := f.Read(make([]byte, 1)); n != 1 || err != nil {
+		t.Errorf("Read after Reset = %d, %v; want 1, nil", n, err)
 	}
 }

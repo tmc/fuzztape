@@ -51,7 +51,7 @@ func (f *ReadWriter) Read(p []byte) (int, error) {
 	gen := f.afterGen
 	if err == nil && f.afterErr != nil {
 		if f.after == 0 {
-			err, f.afterErr = f.afterErr, nil
+			err = f.afterErr // sticky, as a reset is
 		} else {
 			p = p[:min(len(p), f.after)]
 		}
@@ -135,7 +135,14 @@ func (f *ReadWriter) FailRead(err error) {
 // FailReadAfter arms err to be returned by the Read that comes after n
 // more bytes have been read. Reads until then return no more than the
 // bytes left, so exactly n bytes are delivered before the error. With n
-// zero it is [ReadWriter.FailRead]; a nil err disarms it.
+// zero the next Read fails; a nil err disarms it.
+//
+// Once it fires the fault is sticky, as a connection reset is: every
+// later Read returns err too, until [ReadWriter.Reset] or another
+// FailReadAfter. A one-shot error on a stream that is still open is not a
+// fault a real connection has, and it hangs readers that drop an error
+// arriving with partial data: bufio.Reader.ReadLine returns a partial
+// line with a nil error, and its next Read would wait on the live stream.
 //
 // This is the fault FailRead cannot place. A protocol reads a preamble —
 // an HTTP upgrade response, a TLS handshake, a length prefix — before
