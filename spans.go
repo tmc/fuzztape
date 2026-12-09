@@ -145,7 +145,7 @@ func spliceSpans(rng *rand.Rand, data []byte, log *choiceLog) ([]byte, bool) {
 	}
 	used := log.consumed()
 	var g []region
-	if earlyMixEnabled && len(sigIdx) > 0 && rng.Intn(2) == 0 {
+	if len(sigIdx) > 0 && rng.Intn(2) == 0 {
 		g = groups[sigIdx[rng.Intn(len(sigIdx))]]
 	} else {
 		g = groups[rng.Intn(len(groups))]

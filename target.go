@@ -63,27 +63,6 @@ func (e *execution[S]) target(label string, score float64) {
 // score that rewards length grows them without limit.
 const maxMutant = 4096
 
-// climbSmallIntEnabled controls whether climb steps non-selector intNChoice
-// draws with bound <= 256 (and prefers choice climbing on stateless targets).
-// Overridden in tests for ablation.
-var climbSmallIntEnabled = true
-
-// fullTapeEnabled controls whether stateful random tapes target ~90% MaxOps
-// with headroom in adaptTapeLen (vs 2/3 without headroom). Overridden in tests
-// for ablation.
-var fullTapeEnabled = true
-
-// earlyMixEnabled controls Round 5 Mechanism 1: alternating all-ops/swarm in
-// the first 4 fresh stateful cases, suppressing spliceSpans for the first 6
-// random stateful cases, and reducing steady-state spliceSpans cadence to 1/3
-// (1/2 when composite multi-choice spans exist). Overridden in tests for ablation.
-var earlyMixEnabled = true
-
-// adaptiveSwarmEnabled controls Round 5 Mechanism 2: ramping swarm share from
-// 40% (randCount 5..12, preserving small-budget all-ops coverage) to 60% after
-// randCount > 12. Overridden in tests for ablation.
-var adaptiveSwarmEnabled = true
-
 // A search generates the inputs [Machine.Run] tries.
 //
 // Until some input reports a [T.Target] score, every input is drawn from
@@ -180,34 +159,26 @@ func newSearch(seed int64, iters int) *search {
 // swarmFor returns a per-case swarm op filter for the input next just
 // returned, or nil when all ops should be eligible (non-random inputs,
 // stateless machines, single-op machines, or the all-ops share).
+//
+// The first 4 random cases alternate all ops (1, 3) and a swarm subset
+// (2, 4), so a machine with a tiny budget still sees every op early while
+// a bug a subset reaches can fail from case 2. After that the swarm share
+// is 40%, rising to 60% after 12 random cases.
 func swarmFor[S any](s *search, ops []Op[S]) *swarmState {
-	if !swarmDefaultEnabled || s.noSwarm || !s.random || s.maxOps <= 1 || len(ops) < 2 {
+	if s.noSwarm || !s.random || s.maxOps <= 1 || len(ops) < 2 {
 		return nil
 	}
-	if earlyMixEnabled {
-		// Alternate all-ops (1, 3) and swarm (2, 4) in the first 4 fresh cases
-		// so tiny-budget all-ops machines still get early all-ops coverage
-		// while swarm-solvable bugs can fail immediately from case 2.
-		if s.randCount <= 4 {
-			if s.randCount%2 != 0 {
-				return nil
-			}
-			return newSwarmState(s.swarm, ops)
-		}
-		if adaptiveSwarmEnabled && s.randCount > 12 {
-			if s.swarm.Intn(5) >= 3 {
-				return nil
-			}
-			return newSwarmState(s.swarm, ops)
-		}
-		if s.swarm.Intn(5) >= 2 {
+	if s.randCount <= 4 {
+		if s.randCount%2 != 0 {
 			return nil
 		}
 		return newSwarmState(s.swarm, ops)
 	}
-	// Without the early mix: the first 4 random cases use all ops, then
-	// 40% use a swarm.
-	if s.randCount <= 4 || s.swarm.Intn(5) >= 2 {
+	share := 2
+	if s.randCount > 12 {
+		share = 3
+	}
+	if s.swarm.Intn(5) >= share {
 		return nil
 	}
 	return newSwarmState(s.swarm, ops)
@@ -259,14 +230,9 @@ func (s *search) next() []byte {
 	}
 	s.random = true
 	n := 16 + s.cases.Intn(496)
-	if s.tapeMax > n {
-		if fullTapeEnabled {
-			if s.randCount%10 != 0 {
-				n = min(maxMutant, s.tapeMax)
-			}
-		} else if s.randCount%3 != 0 {
-			n = min(maxMutant, s.tapeMax)
-		}
+	// Nine in ten random tapes are long enough to reach MaxOps.
+	if s.tapeMax > n && s.randCount%10 != 0 {
+		n = min(maxMutant, s.tapeMax)
 	}
 	s.randCount++
 	data := make([]byte, n)
@@ -324,8 +290,11 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 		}
 	}
 	if s.random && log != nil && (s.maxOps > 1 || s.spliceAlways) {
+		// A stateful machine splices no span in its first 6 random
+		// cases, then after one case in three, or one in two when the
+		// input holds a span of several high-entropy choices.
 		scheduleSplice := true
-		if earlyMixEnabled && !s.spliceAlways && s.maxOps > 1 {
+		if !s.spliceAlways && s.maxOps > 1 {
 			if s.randCount <= 6 {
 				scheduleSplice = false
 			} else if hasHighEntropySpan(log) {
@@ -359,18 +328,10 @@ func (s *search) adaptTapeLen(dataLen int, log *choiceLog) {
 	}
 	targetOps := min(s.maxOps, 64)
 	ranOut := used >= dataLen || (len(log.choices) > 0 && log.choices[len(log.choices)-1].over)
-	if fullTapeEnabled {
-		bytesPerOp := (used + ops - 1) / ops
-		est := targetOps * bytesPerOp
-		need := min(est+est/4+64, maxMutant)
-		if ops < targetOps && ranOut || need > s.tapeMax {
-			s.tapeMax = max(s.tapeMax, need)
-		}
-		return
-	}
-	if ops < targetOps && ranOut {
-		bytesPerOp := (used + ops - 1) / ops
-		need := min(targetOps*bytesPerOp+32, maxMutant)
+	bytesPerOp := (used + ops - 1) / ops
+	est := targetOps * bytesPerOp
+	need := min(est+est/4+64, maxMutant)
+	if ops < targetOps && ranOut || need > s.tapeMax {
 		s.tapeMax = max(s.tapeMax, need)
 	}
 }
@@ -515,7 +476,7 @@ func stepped(c choice, down bool, step uint64) (uint64, bool) {
 	}
 	var hi uint64
 	switch {
-	case c.kind == intNChoice && (c.bound > 256 || (climbSmallIntEnabled && c.bound >= 2)):
+	case c.kind == intNChoice && c.bound >= 2:
 		hi = c.bound - 1
 	case c.kind == uint64Choice:
 		hi = math.MaxUint64

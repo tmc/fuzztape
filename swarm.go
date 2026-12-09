@@ -2,10 +2,6 @@ package fuzztape
 
 import "math/rand"
 
-// swarmDefaultEnabled controls whether generation-time swarm testing is
-// enabled in Machine.Run. Overridden in tests for ablation.
-var swarmDefaultEnabled = true
-
 // swarmState holds the per-case op subsetting state used during fresh
 // random case generation in Machine.Run. It rewrites op-selector bytes
 // in-place on the input tape before Tape.IntN reads them, so the resulting

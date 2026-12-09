@@ -2,18 +2,11 @@ package fuzztape
 
 import "math/rand"
 
-// wideIntBiasEnabled controls Round 5 Mechanism 3: generation-time small-value
-// and boundary clustering for wide IntN(n > 256) draws in Machine.Run.
-// Overridden in tests for ablation.
-var wideIntBiasEnabled = true
-
-// lowEntropyBiasEnabled controls Round 5 Mechanism 4: generation-time
-// low-entropy / sub-alphabet bias for StringASCII "char" draws and small-domain
-// non-selector IntN(8..256) draws in Machine.Run. Overridden in tests for ablation.
-var lowEntropyBiasEnabled = true
-
 // genBias holds per-case generation-time choice bias state used ONLY during
-// fresh random case generation in Machine.Run. It rewrites bytes in-place on
+// fresh random case generation in Machine.Run: on half the random cases it
+// clusters wide IntN(n > 256) draws around small values and boundaries, and
+// on a fifth it biases StringASCII characters and small-domain
+// non-selector IntN(8..256) draws toward a low-entropy sub-alphabet. It rewrites bytes in-place on
 // the input tape using the existing Tape encodings (e.g. encodeIntN) so the
 // resulting tape is an ordinary self-contained []byte that Machine.Exec
 // replays and shrinks identically with zero wire-format change.
@@ -32,8 +25,8 @@ func biasFor(s *search) *genBias {
 	if !s.random {
 		return nil
 	}
-	wide := wideIntBiasEnabled && s.bias.Intn(2) == 0
-	lowEnt := lowEntropyBiasEnabled && s.bias.Intn(5) == 0
+	wide := s.bias.Intn(2) == 0
+	lowEnt := s.bias.Intn(5) == 0
 	if !wide && !lowEnt {
 		return nil
 	}

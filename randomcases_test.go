@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestEarlyMixAndSpliceCadence verifies Mechanism 1:
+// TestEarlyMixAndSpliceCadence checks that
 //   - the first 4 random cases alternate all-ops (1, 3) and swarm (2, 4),
 //   - spliceSpans is suppressed during the first 6 random cases so early
 //     exploration does not spend 50% of cases on op-sequence duplicates,
@@ -59,7 +59,7 @@ func TestEarlyMixAndSpliceCadence(t *testing.T) {
 	}
 }
 
-// TestProgressAdaptiveSwarmShare verifies Mechanism 2 (and Guard #1):
+// TestProgressAdaptiveSwarmShare checks that
 //   - in the small-budget zone (randCount 5..12), swarm share stays ~40% so
 //     tiny-budget all-ops-required machines retain ~60% all-ops coverage,
 //   - after randCount > 12, swarm share ramps up to ~60% (~55%..68%).
@@ -111,7 +111,7 @@ func TestProgressAdaptiveSwarmShare(t *testing.T) {
 	}
 }
 
-// TestWideIntGenBias verifies Mechanism 3 (and Guard #2):
+// TestWideIntGenBias checks that
 //   - fresh random cases in Machine.Run cluster wide IntN(n > 256) draws toward
 //     small magnitudes ([1..255], [0..2047]) without changing Tape.IntN decoding,
 //   - every generated tape replays identically through Machine.Exec (zero bias).
@@ -169,7 +169,7 @@ func TestWideIntGenBias(t *testing.T) {
 	}
 }
 
-// TestLowEntropyGenBias verifies Mechanism 4:
+// TestLowEntropyGenBias checks that
 //   - fresh random cases in Machine.Run emit low-entropy / single-character
 //     tokens (>= 4%) both for composite IntN(16) tokens and StringASCII,
 //   - every generated tape replays identically through Machine.Exec (zero bias).
