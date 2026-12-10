@@ -1081,7 +1081,8 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 			return false
 		}
 		runs++
-		ok := want.sameAs(m.execT(t, d, w, splits, log).Failure)
+		f := m.execT(t, d, w, splits, log).Failure
+		ok := want.sameAs(f)
 		if ok && !bytes.Equal(d, data) {
 			shrunk, *cost = true, time.Since(now)
 			if n := len(*kept); len(d) <= len(data) && (n == 0 || !bytes.Equal((*kept)[n-1].data, d)) {
@@ -1119,7 +1120,8 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 			s.shrink()
 			// The byte passes run last, as a fallback, under the same
 			// rule: an edit is kept only if it is smaller in choice order.
-			s.budget += 380
+			// Their budget is the sum of the phases' own.
+			s.budget += 200 + 80 + 100 + 80
 			return trim(shrinkBytes(s.data, &s.attempts, s.try, func(d []byte) []int {
 				s.attempts++
 				return splitsOf(d)
@@ -1151,10 +1153,11 @@ func shrinkDeadline(now, td time.Time, has bool) time.Time {
 }
 
 // shrinkBytes is the byte-level shrinker: truncation, then deletion of the
-// bytes of whole middle ops, then bisection of single bytes toward zero.
-// fails reports whether an input still fails the same way, and splits
-// returns the op offsets of an input, as an attempt; attempts counts both
-// and bounds each phase.
+// bytes of whole middle ops, then bisection of single bytes toward zero,
+// then deletion again if bisection changed anything.
+// fails reports whether an input still fails the same way, and splitsOf
+// returns the offsets of an input's ops up to the failing one, as an
+// attempt; attempts counts both and bounds each phase.
 func shrinkBytes(data []byte, attempts *int, fails func([]byte) bool, splitsOf func([]byte) []int) []byte {
 	// Truncation: halve, then trim single bytes.
 	stop := *attempts + 200
@@ -1176,26 +1179,30 @@ func shrinkBytes(data []byte, attempts *int, fails func([]byte) bool, splitsOf f
 	// The boundary replay itself runs as a shrink attempt. This phase
 	// gets its own budget rather than the tail of truncation's: it is
 	// the one that reaches failures truncation cannot.
-	for stop := *attempts + 80; *attempts < stop; {
-		splits := splitsOf(data)
-		deleted := false
-		for i := len(splits) - 2; i >= 0 && *attempts < stop; i-- {
-			cut := slices.Concat(data[:splits[i]], data[splits[i+1]:])
-			if len(cut) < len(data) && fails(cut) {
-				data = cut
-				deleted = true
+	deleteOps := func() {
+		for stop := *attempts + 80; *attempts < stop; {
+			splits := splitsOf(data)
+			deleted := false
+			for i := len(splits) - 2; i >= 0 && *attempts < stop; i-- {
+				cut := slices.Concat(data[:splits[i]], data[splits[i+1]:])
+				if len(cut) < len(data) && fails(cut) {
+					data = cut
+					deleted = true
+					break
+				}
+			}
+			if !deleted {
 				break
 			}
 		}
-		if !deleted {
-			break
-		}
 	}
+	deleteOps()
 
 	// Value bisection: walk each byte toward zero while the input
 	// keeps failing, trying zero first and then repeated halving down
 	// to 1 (zero itself was just proven to pass, so halving stops
 	// above it).
+	bisected := data
 	stop = *attempts + 100
 	for i := 0; i < len(data) && *attempts < stop; i++ {
 		try := func(v byte) bool {
@@ -1212,6 +1219,13 @@ func shrinkBytes(data []byte, attempts *int, fails func([]byte) bool, splitsOf f
 		}
 		for data[i] > 1 && *attempts < stop && try(data[i]/2) {
 		}
+	}
+
+	// Lowering a byte can end an op early, so that the rest of its bytes
+	// decode as a new op after it that fails alone. Chunk deletion runs
+	// again to delete the op left in front.
+	if !bytes.Equal(data, bisected) {
+		deleteOps()
 	}
 	return data
 }

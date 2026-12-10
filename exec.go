@@ -284,6 +284,18 @@ func (m Machine[S]) execute(data []byte, splits *[]int, h *health, log *choiceLo
 	result := m.executeTape(tape, splits, h, log, name)
 	ops := *splits
 
+	// A failure index counts ops, not nested spans. Keep the failing
+	// op intact and let the reducer cut only before it.
+	if f := result.Failure; f != nil {
+		ops = ops[:min(len(ops), max(f.Op+1, 0))]
+		if len(ops) == 0 {
+			*splits = nil
+			return result
+		}
+		i, _ := slices.BinarySearch(spans, ops[len(ops)-1])
+		spans = spans[:i]
+	}
+
 	if len(spans) != 0 {
 		ops = append(ops, spans...)
 		slices.Sort(ops)
