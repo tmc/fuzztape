@@ -1,5 +1,5 @@
 *.test
 /cover.out
 
-# Local Claude Code workflow/session artifacts
+# Local tool workflow/session artifacts
 /.claude/
