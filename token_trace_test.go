@@ -348,3 +348,18 @@ func TestEncodeReplayTokenBubble(t *testing.T) {
 		}
 	})
 }
+
+// TestEncodeTokenFromRecordsZeroOps checks that a failure before any op,
+// in Init, gets a token whose trace records zero ops, so that its replay
+// is verified like any other, not run unverified.
+func TestEncodeTokenFromRecordsZeroOps(t *testing.T) {
+	ops := []Op[*int]{{Name: "inc", Apply: func(_ *T, n *int) { *n++ }}}
+	tok := encodeTokenFromRecords("TestInit", 0, []byte{1}, ops, nil)
+	rt, err := parseReplayToken(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.trace == nil || len(rt.trace.ops) != 0 {
+		t.Fatalf("trace = %+v, want one with zero ops", rt.trace)
+	}
+}

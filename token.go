@@ -395,25 +395,55 @@ func formatGoTestCommand(name, extraFlag string) string {
 // token carrying the user test identity and tr, or outside a test binary the
 // command that reruns this program with FUZZTAPE_REPLAY set.
 func rerunReplay(name string, seed uint64, data []byte, tr *replayTrace) string {
-	tok := encodeReplayTokenFor(userTestPath(name), seed, data, tr)
+	return replayCommand(name, encodeReplayTokenFor(userTestPath(name), seed, data, tr))
+}
+
+// replayCommand returns the command that replays tok in the test name.
+func replayCommand(name, tok string) string {
 	if !testing.Testing() {
 		return fmt.Sprintf("FUZZTAPE_REPLAY=%s %s", tok, os.Args[0])
 	}
 	return formatGoTestCommand(name, "-fuzztape.replay="+tok)
 }
 
-// runReplayToken decodes tok and replays it against m in t.
+// encodeTokenFromRecords returns the replay token rerunReplay puts in
+// its command for a run of a machine with ops that selected records:
+// seed and data, bound to the user test path of name, with the trace of
+// records. Unlike [Machine.EncodeReplayToken], it does not execute data.
+func encodeTokenFromRecords[S any](name string, seed uint64, data []byte, ops []Op[S], records []Record) string {
+	return encodeReplayTokenFor(userTestPath(name), seed, data, newReplayTrace(ops, records))
+}
+
+// runReplayToken decodes tok and replays it against m in t. If tok
+// carries a test identity that differs from t's user test path,
+// runReplayToken reports an error and does not run m. If a report file
+// is set, it appends the replay's verdict, or a "rejected" record for a
+// token that gives none.
 func (m Machine[S]) runReplayToken(t *testing.T, tok string, w *watchdog) {
 	t.Helper()
 	rt, err := parseReplayToken(tok)
 	if err != nil {
+		writeReport(t, newRejectedRecord(t, tok, err))
 		t.Fatal(err)
 	}
 	if err := rt.checkTest(userTestPath(t.Name())); err != nil {
+		writeReport(t, newRejectedRecord(t, tok, err))
 		t.Error(err)
 		return
 	}
-	m.replay(t, rt, w)
+	res, ran, passed, err := m.replay(t, rt, w)
+	// A replay -test.run filtered out, or -failfast skipped, is no
+	// verdict, and neither is a subtest that failed without the machine
+	// failing.
+	switch {
+	case !ran || !reportEnabled():
+	case err != nil:
+		writeReport(t, newRejectedRecord(t, tok, err))
+	case res.Failure != nil:
+		writeReport(t, newFailureRecord(t, "replay", res.Failure, res.Records, res.states, tok, replayCommand(t.Name(), tok)))
+	case passed:
+		writeReport(t, newPassRecord(t, "replay", tok))
+	}
 }
 
 // checkTest reports an error if rt is for a test other than test.
@@ -426,27 +456,33 @@ func (rt *replayToken) checkTest(test string) error {
 
 // replay executes rt's input once against m in a subtest of t, with
 // zero search and zero shrinking, and then checks the ops it selected
-// against the trace rt carries.
-func (m Machine[S]) replay(t *testing.T, rt *replayToken, w *watchdog) {
+// against the trace rt carries, failing t if they differ. It returns
+// the replay's Result, whether the subtest ran (-test.run may filter
+// it out), whether it passed, and the trace check's error.
+func (m Machine[S]) replay(t *testing.T, rt *replayToken, w *watchdog) (res Result, ran, passed bool, err error) {
 	t.Helper()
 	t.Logf("fuzztape: replaying token (seed %d, %d bytes)", rt.seed, len(rt.data))
-	var res Result
-	t.Run("replay", func(t *testing.T) {
-		m.runTape(t, rt.data, true, nil, &res, w, nil, nil)
+	passed = t.Run("replay", func(t *testing.T) {
+		ran = true
+		m.runTape(t, rt.data, true, nil, &res, w, nil, &choiceLog{states: true})
 	})
+	if !ran {
+		return res, ran, passed, nil
+	}
 	if rt.trace == nil {
 		t.Logf("fuzztape: replay not verified: the token records no op trace")
-		return
+		return res, ran, passed, nil
 	}
 	note, err := checkReplayTrace(rt.trace, m.Ops, res.Records)
 	if err != nil {
 		t.Error(err)
-		return
+		return res, ran, passed, err
 	}
 	if note != "" {
 		t.Logf("fuzztape: %s", note)
 	}
 	t.Logf("fuzztape: replay verified: selected the token's %d ops", len(rt.trace.ops))
+	return res, ran, passed, nil
 }
 
 // checkReplayTrace reports an error unless records, the ops a replay

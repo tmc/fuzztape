@@ -595,11 +595,25 @@ func (m Machine[S]) reportFailureWith(t *testing.T, seed uint64, data []byte, fo
 		}
 		t.Logf("fuzztape: op sequence (%d ops):\n\t%s", shrunkOps, strings.Join(formatRecordsWithStates(r.Records, r.states), "\n\t"))
 	}
-	var tr *replayTrace
+	tok := encodeReplayTokenFor(userTestPath(t.Name()), seed, data, nil)
 	if hasReport {
-		tr = newReplayTrace(m.Ops, r.Records)
+		tok = encodeTokenFromRecords(t.Name(), seed, data, m.Ops, r.Records)
 	}
-	replayCmd := rerunReplay(t.Name(), seed, data, tr)
+	replayCmd := replayCommand(t.Name(), tok)
+	if reportEnabled() {
+		rf := r.Failure
+		if !hasReport || rf == nil {
+			rf = found
+		}
+		rec := newFailureRecord(t, "search", rf, r.Records, r.states, tok, replayCmd)
+		if saveErr == nil {
+			rec.Corpus = filepath.ToSlash(path)
+		}
+		if origOps > shrunkOps && shrunkOps >= 0 {
+			rec.ShrunkFrom = origOps
+		}
+		writeReport(t, rec)
+	}
 	t.Logf("fuzztape: replay: %s", replayCmd)
 	if !shrunk {
 		t.Logf("fuzztape: failing input, not shrunk, %d bytes: %x", len(data), data)
@@ -655,9 +669,8 @@ func artifactsEnabled() bool {
 // what each op drew and what the sequence logged. The execution reports nothing to t: the failure it
 // reproduces has already been reported, by the case that found it.
 func (m Machine[S]) draws(t *testing.T, data []byte) (string, Result) {
-	log := &choiceLog{sites: []site{}, notes: new([]string), states: new([]string)}
+	log := &choiceLog{sites: []site{}, notes: new([]string), states: true}
 	r := m.execT(t, data, nil, nil, log)
-	r.states = *log.states
 	return drawReport(data, log, r), r
 }
 
@@ -718,8 +731,19 @@ func (m Machine[S]) replaySeeds(t *testing.T, w *watchdog) bool {
 			ok = false
 			continue
 		}
-		if !t.Run("seed/"+e.Name(), func(t *testing.T) { m.runTape(t, data, true, nil, nil, w, nil, nil) }) {
+		var r Result
+		if !t.Run("seed/"+e.Name(), func(t *testing.T) {
+			m.runTape(t, data, true, nil, &r, w, nil, &choiceLog{states: true})
+		}) {
 			t.Logf("fuzztape: seed %s still fails; it is already minimal, so it is not reshrunk", path)
+			tok := encodeTokenFromRecords(t.Name(), 0, data, m.Ops, r.Records)
+			replayCmd := replayCommand(t.Name(), tok)
+			t.Logf("fuzztape: replay: %s", replayCmd)
+			if reportEnabled() && r.Failure != nil {
+				rec := newFailureRecord(t, "seed", r.Failure, r.Records, r.states, tok, replayCmd)
+				rec.Corpus = filepath.ToSlash(path)
+				writeReport(t, rec)
+			}
 			ok = false
 		}
 	}
@@ -762,6 +786,9 @@ func (m Machine[S]) runTapeLog(t *testing.T, data []byte, stacks, logOps bool, s
 	// Registered first, so it runs last: the input has completed, for
 	// the watchdog's purposes, once everything else here has run.
 	defer w.tick()
+	if out == nil && log != nil && log.states {
+		out = new(Result)
+	}
 	var applied []string
 	defer func() {
 		if m.Bubble {
@@ -783,7 +810,15 @@ func (m Machine[S]) runTapeLog(t *testing.T, data []byte, stacks, logOps bool, s
 			}
 		}
 		if t.Failed() && logOps {
-			t.Logf("fuzztape: op sequence (%d ops):\n\t%s", len(applied), strings.Join(applied, "\n\t"))
+			lines := applied
+			if log != nil && log.states {
+				lines = formatRecordsWithStates(out.Records, out.states)
+				if len(applied) > len(out.Records) {
+					// A panic outside an op adds a note no record carries.
+					lines = append(lines, applied[len(out.Records):]...)
+				}
+			}
+			t.Logf("fuzztape: op sequence (%d ops):\n\t%s", len(applied), strings.Join(lines, "\n\t"))
 		}
 	}()
 	if !m.Bubble {

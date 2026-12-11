@@ -105,7 +105,11 @@ runs exactly that case again, with no search and no shrinking, and fails
 if the case no longer selects the ops it did, as after renaming or
 reordering them.
 `-fuzztape.shrink=bytes` shrinks with the byte passes alone, for a
-machine the default shrinker handles badly.
+machine the default shrinker handles badly. `-fuzztape.report=FILE`
+appends a JSON line for each failure `Run` reports, each replay token
+it runs and each health check, for tools that would otherwise parse the
+log. `Fuzz` writes no records. The package documentation describes the
+records and their fields.
 
 Ops receive a `*fuzztape.T`: the tape they draw from and the failure
 reporting of the test running them. Report a violation with `t.Fatalf`,

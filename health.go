@@ -280,6 +280,8 @@ func (h *health) table() string {
 // report logs the census and fails t for each failed check.
 func (h *health) report(t *testing.T, cfg Health) {
 	t.Helper()
+	rec := newHealthRecord(t, h.summary())
+	defer func() { writeReport(t, rec) }()
 	t.Logf("fuzztape: health: %s", h.summary())
 	if h.filtered > 0 {
 		t.Logf("fuzztape: health: %d cases not run (excluded by -test.run) and not counted", h.filtered)
@@ -287,16 +289,19 @@ func (h *health) report(t *testing.T, cfg Health) {
 	if h.stopped != "" {
 		t.Logf("fuzztape: health: stopped early, after %d of %d cases", h.cases, h.planned)
 		t.Errorf("fuzztape: health: %s", h.stopped)
+		rec.Failed, rec.Failures = true, []string{h.stopped}
 		t.Logf("fuzztape: health: per-op counts:%s", h.table())
 		return
 	}
 	failures, notes := h.check(cfg)
+	rec.Notes = notes
 	for _, n := range notes {
 		t.Logf("fuzztape: health: %s", n)
 	}
 	if len(failures) == 0 {
 		return
 	}
+	rec.Failed, rec.Failures = true, failures
 	for _, f := range failures {
 		t.Errorf("fuzztape: health: %s", f)
 	}

@@ -83,10 +83,10 @@ type choiceLog struct {
 	// sites, it is for the failure report.
 	notes *[]string
 
-	// states, when non-nil, collects fmt.Sprintf("%v", s) after each op
-	// during the final shrunk failure report replay. Always nil during
-	// search, Exec, Fuzz, Replay, and shrinking.
-	states *[]string
+	// states, when set, fills in each Record's State: the system's
+	// state after the op, formatted with %v. It is for a reported
+	// failure, and false during search, Exec, Fuzz, and shrinking.
+	states bool
 
 	// targetOps records, per T.Target label, the 0-based op index at which
 	// the label's highest score was last achieved during execution (-1 if
@@ -132,7 +132,7 @@ func (l *choiceLog) reset(sw *swarmState, bi *genBias, ru *valueReuse) {
 	l.open = l.open[:0]
 	l.sites = nil
 	l.notes = nil
-	l.states = nil
+	l.states = false
 	l.targetOps = nil
 	l.swarm = sw
 	l.bias = bi

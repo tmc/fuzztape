@@ -222,9 +222,7 @@ type Result struct {
 	// last improved (-1 if in Init).
 	targets   map[string]float64
 	targetOps map[string]int
-	// states holds fmt.Sprintf("%v", s) after each op when state capture
-	// is enabled (only for the final shrunk failure report).
-	states []string
+	states    []string // post-op snapshots for failure reports
 }
 
 // hasApplied reports whether at least one op in r applied without being
@@ -532,8 +530,8 @@ func safeFormatState(s any) (out string) {
 	return fmt.Sprintf("%v", s)
 }
 
-// formatRecordsWithStates renders records with 0-based indices and post-op
-// state snapshots (from states) for the final shrunk failure report.
+// formatRecordsWithStates renders records with 0-based indices and their
+// post-op states, for the op sequence of a reported failure.
 func formatRecordsWithStates(records []Record, states []string) []string {
 	lines := formatRecords(records)
 	out := make([]string, len(lines))
@@ -677,13 +675,15 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 	t.startSpan("Init")
 	s := m.Init(t)
 	t.closeSpans(0)
-	if t.log != nil && t.log.states != nil {
+	// stated counts the records with a state snapshot. An op that ended
+	// the sequence, by Fatalf or a panic, gets its state here.
+	stated := 0
+	if t.log != nil && t.log.states {
 		defer func() {
 			e.mu.Lock()
-			n := len(e.result.Records)
-			e.mu.Unlock()
-			if len(*t.log.states) < n {
-				*t.log.states = append(*t.log.states, safeFormatState(s))
+			defer e.mu.Unlock()
+			if n := len(e.result.Records); stated < n {
+				e.result.states = append(e.result.states, safeFormatState(s))
 			}
 		}()
 	}
@@ -776,8 +776,12 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 			e.record.Reason = reason
 		}
 		e.mu.Unlock()
-		if t.log != nil && t.log.states != nil {
-			*t.log.states = append(*t.log.states, safeFormatState(s))
+		if t.log != nil && t.log.states {
+			st := safeFormatState(s)
+			e.mu.Lock()
+			e.result.states = append(e.result.states, st)
+			e.mu.Unlock()
+			stated++
 		}
 		if h != nil {
 			h.selected[idx]++

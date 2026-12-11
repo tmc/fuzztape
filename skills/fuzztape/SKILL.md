@@ -139,10 +139,11 @@ fuzztape: draws (2 ops, ...):
   - `-fuzztape.seed=<int>` pins the PRNG seed printed on the `fuzztape: seed ...` line.
   - `-fuzztape.seed=name` derives a deterministic seed from the test name (useful for CI gates).
   - `-fuzztape.seed=random` (default) draws a fresh seed per run.
-  - Outside `go test`, every flag is an environment variable instead: `FUZZTAPE_SEED`, `FUZZTAPE_REPLAY`, `FUZZTAPE_FAILURES`, `FUZZTAPE_SUBTESTS`, `FUZZTAPE_SHRINK`.
+  - Outside `go test`, every flag is an environment variable instead: `FUZZTAPE_SEED`, `FUZZTAPE_REPLAY`, `FUZZTAPE_FAILURES`, `FUZZTAPE_SUBTESTS`, `FUZZTAPE_SHRINK`, `FUZZTAPE_REPORT`.
 - **Other flags:**
   - `-fuzztape.failures=all` keeps searching after the first failure and reports each distinct failure kind (default `first` stops on the first failure).
   - `-fuzztape.shrink=bytes` shrinks with the byte passes alone, an escape hatch when the default choice shrinker does badly.
+  - `-fuzztape.report=FILE` (absolute path for several packages) appends one JSON line per failure, replay verdict and health check; read it instead of parsing the log.
   - `-fuzztape.subtests` runs every random case in its own `caseNNNN` subtest (also enabled automatically when `-run` contains `/`).
   - `go test -short` scales `iters > 50` down to a fifth (at least 20 or `Health.MinCases`) while still replaying every saved seed.
   - Case count is controlled in Go via `m.Run(t, iters)` (`iters <= 0` defaults to `100`); there is no `-fuzztape.cases` flag.

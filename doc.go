@@ -102,6 +102,75 @@ it. Three flags change that:
     fails if the input now selects different ones, as it can after the
     ops are renamed, reordered or reweighted.
 
+-fuzztape.report=FILE appends one JSON object per line to FILE for a
+tool to read instead of the test log. [Machine.Run] writes them.
+[Machine.Fuzz] writes none, not even
+for a failing input or a -fuzztape.replay token. A relative FILE is
+resolved in the package directory, where go test runs each test binary,
+so give an absolute one when testing several packages; their binaries
+append to it without interleaving lines. FUZZTAPE_REPORT sets the file
+in test binaries too, so that go test ./... can report from packages
+that do not import fuzztape and so reject the flag. Fields may be
+added; "v" changes only if an existing field changes meaning.
+
+Every record has these fields:
+
+  - "v" (number): the format version, 1.
+  - "kind" (string): "failure", "pass", "rejected" or "health".
+  - "package" (string): the import path of the package under test,
+    omitted when the test binary carries no build information.
+  - "test" (string): the test's name, without the subtests fuzztape
+    adds, such as case0042 or seed/<file>.
+
+A "failure" record describes an input Run reports as failing:
+
+  - "source" (string): where the input came from: "search" for Run's
+    random cases, "seed" for a saved corpus file, "replay" for a
+    -fuzztape.replay token.
+  - "phase" (string): the [Phase] that failed, such as "apply".
+  - "op" (number): the failing op's index, as in [Failure].
+  - "message" (string): the failure message. For a search failure it
+    is the shrunk input's, unless the test's deadline left no time to
+    run that input again, when it is the unshrunk one's.
+  - "format" (string): the unexpanded format string of the failing
+    call, which with "site" identifies the failure without its values;
+    omitted when empty.
+  - "site" (string): the file:line of the failing call, relative to
+    the module root; omitted when unknown.
+  - "panic" (string): the type of the panic value; omitted unless the
+    input panicked.
+  - "ops" (array): the ops the input selected, each an object with
+    "name", "args", "outcome" ("applied", "rejected" or "failed"),
+    "reason" and "state" (the state after the op, formatted with %v),
+    in addition to the fields of [Record]. "args", "reason" and "state" are omitted when
+    empty. The array is empty if there was no time to run the shrunk
+    input again.
+  - "shrunk_from" (number): the op count before shrinking; omitted
+    unless shrinking removed ops, so never present in a seed or replay
+    record.
+  - "token" (string): the replay token.
+  - "replay" (string): the go test command that replays the token.
+  - "corpus" (string): the saved input file, relative to the package
+    directory; omitted from a replay record, and when saving failed.
+
+A "pass" record reports a replay token whose replay passed: "source"
+("replay") and "token" (both strings). A "rejected" record reports a
+replay token that gives no verdict, because it does not decode, names
+another test, or replayed other ops than it records: "source"
+("replay"), "token" and "reason" (all strings). The test fails. A
+replay that -test.run filtered out or -failfast skipped writes no
+record.
+
+A "health" record holds the census Run takes after its random cases
+pass:
+
+  - "summary" (string): the census line Run logs.
+  - "notes" (array of strings): observations that did not fail the
+    test; omitted when there are none.
+  - "failures" (array of strings): the checks that failed; omitted
+    when there are none.
+  - "failed" (boolean): whether a check failed the test.
+
 Compiled with -gcflags=<module>/...=-d=libfuzzer, a test binary has
 edge counters, and [Machine.Run] guides its search by them without
 being asked: it keeps the cases that reach new code and mutates them.
@@ -123,7 +192,7 @@ Every fuzztape setting is a -fuzztape.name flag in a go test binary. A
 program that runs tests some other way, such as through testing.Main,
 has no fuzztape flags and takes the same values from the environment
 instead: FUZZTAPE_SEED, FUZZTAPE_FAILURES, FUZZTAPE_SUBTESTS,
-FUZZTAPE_SHRINK and FUZZTAPE_REPLAY.
+FUZZTAPE_SHRINK, FUZZTAPE_REPLAY and FUZZTAPE_REPORT.
 
 Setting [Machine.Bubble] runs each case inside a [testing/synctest]
 bubble: time is virtual, and the bubble's exit check turns every case
