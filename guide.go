@@ -66,6 +66,27 @@ type guide struct {
 	cases    int // cases observed
 	admitted int // cases kept for reaching new code
 	gcflags  string
+
+	// small, set for a Run of fewer than guideMinBudget cases, holds the
+	// guide back (see next); half is the call from which it may offer.
+	small bool
+	half  int
+}
+
+// guideMinBudget is the fewest cases a Run needs for the guide to offer
+// inputs at its full share. A smaller Run spends its first half on the
+// search's own random inputs, which find most of the bugs a small budget
+// can find, and its second half offers comparison mutants only, at their
+// one call in cmpShare: mutants of kept inputs need more cases than it has
+// to pay for the random ones they displace. Hegel likewise runs its
+// optimizer only once, halfway, below a budget of 1000 (libhegel
+// targeting.rs, INTERLEAVED_TARGETING_MIN_BUDGET).
+const guideMinBudget = 500
+
+// limit sets the guide up for a Run of iters cases.
+func (g *guide) limit(iters int) {
+	g.small = iters < guideMinBudget
+	g.half = iters / 2
 }
 
 // guideSalt separates the guide's random stream from the case stream.
@@ -250,13 +271,22 @@ const cmpShare = 4
 // to let the search draw one of its own: on one call in cmpShare, a
 // queued comparison mutant if there is one, and otherwise, half the time,
 // a mutant of a kept input, favoring recent ones, which reached the
-// deepest states so far.
+// deepest states so far. A small Run's guide offers less; see
+// guideMinBudget.
 func (g *guide) next() ([]byte, bool) {
 	if testHookGuideNext != nil {
 		return testHookGuideNext()
 	}
 	turn := g.turns
 	g.turns++
+	if g.small {
+		if len(g.queue) > 0 && turn >= g.half && turn%cmpShare == 0 {
+			d := g.queue[0]
+			g.queue = g.queue[1:]
+			return d, true
+		}
+		return nil, false
+	}
 	if len(g.queue) > 0 && turn%cmpShare == 0 {
 		d := g.queue[0]
 		g.queue = g.queue[1:]

@@ -339,3 +339,38 @@ func TestComparisonsTriedBounded(t *testing.T) {
 		}
 	}
 }
+
+// TestGuideSmallRun checks that the guide of a Run below guideMinBudget
+// offers nothing in the first half, only comparison mutants after it, at
+// their one call in cmpShare, and draws nothing from its random stream.
+func TestGuideSmallRun(t *testing.T) {
+	const iters = 200
+	g := &guide{rng: rand.New(rand.NewSource(1)), cmp: &cmpGuide{}}
+	g.corpus = []scored{{data: make([]byte, 8), log: &choiceLog{}}}
+	for range iters {
+		g.queue = append(g.queue, []byte{'q'})
+	}
+	g.limit(iters)
+	var early, queued, other int
+	for i := range iters {
+		d, ok := g.next()
+		switch {
+		case !ok:
+		case i < iters/2:
+			early++
+		case string(d) == "q":
+			queued++
+		default:
+			other++
+		}
+	}
+	if early != 0 || other != 0 {
+		t.Errorf("offered %d inputs in the first half and %d kept-input mutants; want 0 and 0", early, other)
+	}
+	if want := iters / 2 / cmpShare; queued != want {
+		t.Errorf("served %d comparison mutants in the second half, want %d", queued, want)
+	}
+	if got, want := g.rng.Int63(), rand.New(rand.NewSource(1)).Int63(); got != want {
+		t.Errorf("small Run's guide drew from its random stream")
+	}
+}

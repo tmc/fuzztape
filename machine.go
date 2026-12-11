@@ -374,6 +374,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	}
 	if g != nil {
 		defer g.release()
+		g.limit(iters)
 		t.Logf("fuzztape: seed %d, guided (%s) (rerun: %s)", seed, g, g.rerun(t.Name(), seed))
 	} else {
 		t.Logf("fuzztape: seed %d (rerun: %s)", seed, rerun(t.Name(), seed))
