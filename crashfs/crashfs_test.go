@@ -125,7 +125,7 @@ func TestCrashFSSyncDurability(t *testing.T) {
 		_ = f.Sync()
 		_ = f.Close()
 
-		// Op 0 (crash), pending opCreate outcome = 0 (drop).
+		// Op 0 (crash), pending pendingCreate outcome = 0 (drop).
 		runCrash(cfs, []byte{0, 0})
 
 		if _, err := cfs.Stat("nodir.txt"); !errors.Is(err, fs.ErrNotExist) {

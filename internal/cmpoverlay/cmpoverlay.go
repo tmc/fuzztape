@@ -27,34 +27,44 @@ var known = []string{
 	"d7e988761aee3bd9c81dbfa8357c95a1a4a9e7e7d00a94b87b15f8e992b1da0f",
 }
 
-// Write writes the overlay for the toolchain whose GOROOT is goroot into
-// dir and returns the path of its JSON file, for go build -overlay.
+// Files writes the overlay's replacement trace.go for the toolchain whose
+// GOROOT is goroot into dir and returns the overlay's Replace map.
 //
 // It refuses a goroot inside gomodcache, which is where GOTOOLCHAIN puts
 // a toolchain it downloads: the go command rejects an overlay of a file
 // beneath GOMODCACHE. It also refuses a trace.go it does not know. The
 // JSON names trace.go by its absolute path, so an overlay is good only
 // for the toolchain it was written for: write it for each build.
-func Write(dir, goroot, gomodcache string) (string, error) {
+func Files(dir, goroot, gomodcache string) (map[string]string, error) {
 	orig := filepath.Join(goroot, "src", "internal", "fuzz", "trace.go")
 	if gomodcache != "" {
 		if rel, err := filepath.Rel(gomodcache, goroot); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("GOROOT %s is in the module cache %s, and go refuses to overlay files there; comparison guidance needs a Go installed outside it", goroot, gomodcache)
+			return nil, fmt.Errorf("GOROOT %s is in the module cache %s, and go refuses to overlay files there; comparison guidance needs a Go installed outside it", goroot, gomodcache)
 		}
 	}
 	src, err := os.ReadFile(orig)
 	if err != nil {
-		return "", fmt.Errorf("read trace.go: %w", err)
+		return nil, fmt.Errorf("read trace.go: %w", err)
 	}
 	sum := sha256.Sum256(src)
 	if h := hex.EncodeToString(sum[:]); !slices.Contains(known, h) {
-		return "", fmt.Errorf("%s has unknown content (sha256 %s); this fuzztape knows only the trace.go of go1.24 through go1.27", orig, h)
+		return nil, fmt.Errorf("%s has unknown content (sha256 %s); this fuzztape knows only the trace.go of go1.24 through go1.27", orig, h)
 	}
 	repl := filepath.Join(dir, "trace.go")
 	if err := os.WriteFile(repl, []byte(traceGo), 0o644); err != nil {
-		return "", fmt.Errorf("write trace.go: %w", err)
+		return nil, fmt.Errorf("write trace.go: %w", err)
 	}
-	b, err := json.Marshal(struct{ Replace map[string]string }{map[string]string{orig: repl}})
+	return map[string]string{orig: repl}, nil
+}
+
+// Write is like [Files] but also writes the overlay's JSON file into dir
+// and returns its path, for go build -overlay.
+func Write(dir, goroot, gomodcache string) (string, error) {
+	m, err := Files(dir, goroot, gomodcache)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(struct{ Replace map[string]string }{m})
 	if err != nil {
 		return "", err
 	}
