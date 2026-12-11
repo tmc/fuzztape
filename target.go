@@ -130,6 +130,9 @@ type search struct {
 	// noSwarm disables generation-time swarm op subsetting for this search.
 	noSwarm bool
 
+	// noSuffixExt disables suffix-extension mutation for ablation testing.
+	noSuffixExt bool
+
 	// guide, when non-nil, offers inputs derived from cases that reached
 	// new code; see guide.go. A plain build has none.
 	guide *guide
@@ -204,9 +207,16 @@ func (s *search) next() []byte {
 					return d
 				}
 			}
-		} else if s.maxOps > 1 && b.log != nil && s.opMutMask != 0 && s.mut.Intn(3) != 0 {
-			if d, ok := mutateOpsNear(s.mut, b.data, b.log, s.opPool, s.opMutMask, b.bestOp); ok {
-				return d
+		} else if s.maxOps > 1 && b.log != nil {
+			if !s.noSuffixExt && b.bestOp >= 0 && s.mut.Intn(2) == 0 {
+				if d, ok := extendSuffix(s.mut, b.data, b.log, b.bestOp); ok {
+					return d
+				}
+			}
+			if s.opMutMask != 0 && s.mut.Intn(3) != 0 {
+				if d, ok := mutateOpsNear(s.mut, b.data, b.log, s.opPool, s.opMutMask, b.bestOp); ok {
+					return d
+				}
 			}
 		}
 		return mutate(s.mut, b.data)
@@ -238,6 +248,29 @@ func (s *search) next() []byte {
 	data := make([]byte, n)
 	s.cases.Read(data)
 	return data
+}
+
+// extendSuffix returns a mutant of data that keeps the exact prefix through
+// focusOp (the op that last improved the target score) and replaces the tail
+// with fresh random bytes. This lets guided search explore continuations
+// from a high-scoring state without corrupting the prefix that reached it.
+func extendSuffix(rng *rand.Rand, data []byte, log *choiceLog, focusOp int) ([]byte, bool) {
+	if log == nil || focusOp < 0 {
+		return nil, false
+	}
+	ops := opRegions(log, len(data))
+	if focusOp >= len(ops) {
+		return nil, false
+	}
+	cut := ops[focusOp].end
+	if cut <= 0 || cut > len(data) || cut >= maxMutant {
+		return nil, false
+	}
+	tailLen := min(16+rng.Intn(128), maxMutant-cut)
+	out := make([]byte, cut+tailLen)
+	copy(out, data[:cut])
+	rng.Read(out[cut:])
+	return out, true
 }
 
 // observe records that data, the input next last returned, passed, with

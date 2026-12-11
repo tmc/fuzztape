@@ -28,7 +28,7 @@ func TestPlainRunGolden(t *testing.T) {
 	}{
 		{"stateful", 12345, goldenStateful, 0xb7e6d089f2241706},
 		{"stateful2", 54321, goldenStateful, 0xac25620bce2a618f},
-		{"target", 12345, goldenTarget, 0xa6faeb5c22c753e3},
+		{"target", 12345, goldenTarget, 0x68f193e317cc655},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
