@@ -310,7 +310,7 @@ func (m Machine[S]) Shrink(data []byte, fails func(Result) bool) []byte {
 		r := m.exec1(d, splits, log)
 		return fails(r)
 	}
-	return shrinkInput(data, attempt, func() bool { return false })
+	return shrinkInput(data, attempt, func() bool { return false }, nil)
 }
 
 // exec1 runs one input outside a test, recording tape offsets in splits if it

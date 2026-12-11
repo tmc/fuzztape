@@ -80,6 +80,9 @@ type choiceShrinker struct {
 	// renew, when positive, is how many attempts each smaller input
 	// found allows after it, up to limit attempts in all.
 	renew, limit int
+	// late, if non-nil, reports that the shrink is near its deadline,
+	// where shrink runs only deleteSpans.
+	late func() bool
 }
 
 // A shrinkKey orders inputs for shrinking: fewer choices first, then the
@@ -173,22 +176,34 @@ func (s *choiceShrinker) tryShorter(d []byte) bool {
 func (s *choiceShrinker) spent() bool { return s.attempts >= s.budget }
 
 // shrink runs the passes until a round improves nothing or the budget is
-// spent, and returns the smallest failing input found.
+// spent, and returns the smallest failing input found. Once s.late
+// reports the deadline near, it runs only deleteSpans, until that
+// deletes nothing, so that a shrink cut off by its deadline still has
+// no op it could drop alone.
 func (s *choiceShrinker) shrink() []byte {
+	passes := []func(){
+		s.trim,
+		s.deleteSpans,
+		s.deleteChoices,
+		s.minimizeChoices,
+		s.minimizeDuplicates,
+		s.minimizeBytes,
+		s.swapSpans,
+		s.redistribute,
+		s.shiftRuns,
+		s.shiftSameBound,
+		s.shiftPairs,
+		s.shiftSuffixes,
+	}
 	for !s.spent() {
 		before := s.key
-		s.trim()
-		s.deleteSpans()
-		s.deleteChoices()
-		s.minimizeChoices()
-		s.minimizeDuplicates()
-		s.minimizeBytes()
-		s.swapSpans()
-		s.redistribute()
-		s.shiftRuns()
-		s.shiftSameBound()
-		s.shiftPairs()
-		s.shiftSuffixes()
+		for _, pass := range passes {
+			if s.isLate() {
+				s.deleteOnly()
+				return s.data
+			}
+			pass()
+		}
 		if !s.key.less(before) {
 			s.deleteAndAdjust()
 			if !s.key.less(before) {
@@ -197,6 +212,19 @@ func (s *choiceShrinker) shrink() []byte {
 		}
 	}
 	return s.data
+}
+
+func (s *choiceShrinker) isLate() bool { return s.late != nil && s.late() }
+
+// deleteOnly runs deleteSpans until it deletes nothing.
+func (s *choiceShrinker) deleteOnly() {
+	for !s.spent() {
+		before := s.key
+		s.deleteSpans()
+		if !s.key.less(before) {
+			return
+		}
+	}
 }
 
 // end returns the offset just past the bytes choices [i, j) consumed.

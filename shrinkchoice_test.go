@@ -2,6 +2,8 @@ package fuzztape
 
 import (
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -261,4 +263,60 @@ func TestShrinkDeleteChoices(t *testing.T) {
 	if gotNodes != 5 {
 		t.Fatalf("shrunk AST nodes = %d, want 5", gotNodes)
 	}
+}
+
+// TestShrinkLateDeletesOnly checks that near its deadline the shrinker
+// only deletes ops: six pushes of 7 that overflow a stack of three
+// shrink to four pushes, still of 7, in fewer attempts than a full
+// shrink, which also lowers the values to 0.
+func TestShrinkLateDeletesOnly(t *testing.T) {
+	m := Machine[*[]int]{
+		Init: func(*T) *[]int { return new([]int) },
+		Ops: []Op[*[]int]{
+			NewRecordedOp("push", IntRange(0, 9), strconv.Itoa, func(_ *T, s *[]int, v int) { *s = append(*s, v) }),
+		},
+		Check: func(t *T, s *[]int) {
+			if len(*s) > 3 {
+				t.Fatalf("overflow: %d items", len(*s))
+			}
+		},
+	}
+	var in []byte
+	for range 6 {
+		in = slices.Concat(in, encInt(0, 1), encInt(7, 10))
+	}
+	want := m.exec1(in, nil, nil).Failure
+	if want == nil {
+		t.Fatal("input passes")
+	}
+	shrink := func(late func() bool) (out []byte, attempts int) {
+		attempt := func(d []byte, splits *[]int, log *choiceLog) bool {
+			attempts++
+			r := m.exec1(d, splits, log)
+			if splits != nil && r.Failure != nil {
+				*splits = (*splits)[:min(len(*splits), max(r.Failure.Op+1, 0))]
+			}
+			return want.sameAs(r.Failure)
+		}
+		return shrinkInput(in, attempt, func() bool { return false }, late), attempts
+	}
+	args := func(d []byte) string {
+		var out []string
+		for _, r := range m.exec1(d, nil, nil).Records {
+			out = append(out, r.Args)
+		}
+		return strings.Join(out, " ")
+	}
+	full, fullAttempts := shrink(nil)
+	late, lateAttempts := shrink(func() bool { return true })
+	if got := args(full); got != "0 0 0 0" {
+		t.Errorf("full shrink = %q, want 0 0 0 0", got)
+	}
+	if got := args(late); got != "7 7 7 7" {
+		t.Errorf("late shrink = %q, want 7 7 7 7: only deletions", got)
+	}
+	if lateAttempts >= fullAttempts {
+		t.Errorf("late shrink made %d attempts, full %d; want fewer", lateAttempts, fullAttempts)
+	}
+	t.Logf("attempts: full %d, delete-only %d", fullAttempts, lateAttempts)
 }

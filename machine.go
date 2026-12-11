@@ -1200,10 +1200,14 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 	start := time.Now()
 	td, hasTD := t.Deadline()
 	deadline := shrinkDeadline(start, td, hasTD)
-	stopped, shrunk := false, false
+	lateAt := shrinkLate(start, deadline)
+	stopped, shrunk, late := false, false, false
 	defer func() {
-		if stopped {
+		switch {
+		case stopped:
 			t.Logf("fuzztape: shrinking stopped at its deadline after %v and %d runs; the input may not be minimal", time.Since(start).Round(time.Millisecond), runs)
+		case late:
+			t.Logf("fuzztape: shrinking only deleted ops after %v, near its deadline, and ended after %d runs; the input may not be minimal", lateAt.Sub(start).Round(time.Millisecond), runs)
 		}
 	}()
 	attempt := func(d []byte, splits *[]int, log *choiceLog) bool {
@@ -1225,15 +1229,21 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 		}
 		return ok
 	}
-	return shrinkInput(data, attempt, func() bool { return stopped })
+	isLate := func() bool {
+		late = late || !time.Now().Before(lateAt)
+		return late
+	}
+	return shrinkInput(data, attempt, func() bool { return stopped }, isLate)
 }
 
 // shrinkInput is the search Run's shrinking and [Machine.Shrink] share:
 // it returns the smallest input it finds, starting from data, for which
 // attempt reports true. attempt runs an input, recording its op offsets
 // in splits and its choices in log for whichever is non-nil. stopped
-// reports that attempt has stopped running inputs, at a deadline.
-func shrinkInput(data []byte, attempt func(d []byte, splits *[]int, log *choiceLog) bool, stopped func() bool) []byte {
+// reports that attempt has stopped running inputs, at a deadline. late,
+// if non-nil, reports that the deadline is near, where the search only
+// deletes spans and skips the byte passes.
+func shrinkInput(data []byte, attempt func(d []byte, splits *[]int, log *choiceLog) bool, stopped, late func() bool) []byte {
 	attempts := 0
 	splitsOf := func(d []byte) []int {
 		var splits []int
@@ -1261,8 +1271,11 @@ func shrinkInput(data []byte, attempt func(d []byte, splits *[]int, log *choiceL
 			return log, attempt(d, nil, log)
 		}
 		if s, ok := newChoiceShrinker(data, choiceBudget, run); ok {
-			s.renew, s.limit = choiceBudget, choiceMaxAttempts
+			s.renew, s.limit, s.late = choiceBudget, choiceMaxAttempts, late
 			s.shrink()
+			if s.isLate() {
+				return s.data
+			}
 			// The byte passes run last, as a fallback, under the same
 			// rule: an edit is kept only if it is smaller in choice order.
 			// Their budget is the sum of the phases' own.
@@ -1298,6 +1311,13 @@ const bytesRounds = 20
 // seconds per attempt, and a shrink that outlives go test's -timeout is
 // killed before it reports the failure it was shrinking.
 const shrinkFor = 5 * time.Minute
+
+// shrinkLate returns when a shrink that started at start and must stop
+// at deadline switches to deleting ops alone (see choiceShrinker.shrink):
+// two thirds of the way there.
+func shrinkLate(start, deadline time.Time) time.Time {
+	return start.Add(deadline.Sub(start) * 2 / 3)
+}
 
 // shrinkDeadline returns when a shrink starting at now must stop: after
 // shrinkFor, or at the halfway point to the test's deadline td if that is

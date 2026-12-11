@@ -119,6 +119,26 @@ func TestShrinkDeadlineHalf(t *testing.T) {
 	}
 }
 
+func TestShrinkLate(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name     string
+		deadline time.Duration // from now
+		want     time.Duration // from now
+	}{
+		{"shrinkFor", shrinkFor, 200 * time.Second},
+		{"short", 3 * time.Second, 2 * time.Second},
+		{"now", 0, 0},
+		{"past", -3 * time.Second, -2 * time.Second},
+	}
+	for _, tt := range tests {
+		got := shrinkLate(now, now.Add(tt.deadline))
+		if want := now.Add(tt.want); !got.Equal(want) {
+			t.Errorf("%s: shrinkLate = now%+v, want now%+v", tt.name, got.Sub(now), tt.want)
+		}
+	}
+}
+
 func TestFits(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	tests := []struct {
