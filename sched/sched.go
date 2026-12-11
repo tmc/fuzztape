@@ -1,6 +1,6 @@
 // Package sched turns goroutine interleaving into a tape decision.
 //
-// [fuzztape.Machine] Bubble already makes time virtual and every case a
+// [fuzztape.Machine.Bubble] already makes time virtual and every case a
 // goroutine-leak check, but it leaves the order in which goroutines run
 // to the runtime. That order is the one dimension of a concurrent
 // system a fuzzer otherwise cannot steer, and it is where the bugs that

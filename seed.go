@@ -24,7 +24,7 @@ var seedFlag = func() *seedValue {
 		flag.Var(v, "fuzztape.seed", "seed for fuzztape Machine.Run case generation: an integer, \"random\" (the default) for a fresh one per run, or \"name\" to derive it from the test name")
 	} else if s := os.Getenv("FUZZTAPE_SEED"); s != "" {
 		if err := v.Set(s); err != nil {
-			seedErr = fmt.Errorf("fuzztape: FUZZTAPE_SEED=%s: %v", s, err)
+			seedErr = fmt.Errorf("fuzztape: FUZZTAPE_SEED=%s: %w", s, err)
 		}
 	}
 	return v

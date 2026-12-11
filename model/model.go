@@ -1,6 +1,6 @@
 // Package model checks a system under test against a reference model.
 //
-// A fuzztape [fuzztape.Machine] asserts an invariant: a property of the
+// A [fuzztape.Machine] asserts an invariant: a property of the
 // state, checked after every op. That catches a system that reaches an
 // impossible state, and misses a system that returns a wrong answer and
 // leaves a plausible one — [fuzztape.Op] has no result to inspect, and
