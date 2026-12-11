@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/tmc/fuzztape/internal/tapecodec"
 )
 
 // A choiceKind names the tape read that made a choice. Each kind has
@@ -107,6 +109,11 @@ type choiceLog struct {
 	// Machine.Run, copies earlier values over later ones in place.
 	// Always nil during Exec, Fuzz, Replay, and shrinking.
 	reuse *valueReuse
+
+	// feats, when non-nil during Machine.Run's search, collects the
+	// features the input reports with T.Feature. Always nil during Exec,
+	// Fuzz, Replay, and shrinking.
+	feats *featureLog
 }
 
 // prealloc sizes the choice-log slices before Machine.Init runs so that
@@ -329,21 +336,7 @@ func encodeChoice(c choice, v uint64) ([]byte, bool) {
 // selector is followed by 8 bytes reduced modulo n, so v itself always
 // has a 9-byte encoding.
 func encodeIntN(b []byte, n, v uint64) ([]byte, bool) {
-	if n == 0 || n > 1<<63-1 || v >= n {
-		return nil, false
-	}
-	m := int(n)
-	switch int(v) {
-	case 0:
-		return append(b, 0), true
-	case min(1, m-1):
-		return append(b, 1), true
-	case m - 1:
-		return append(b, 2), true
-	case min(prevPow2(m), m-1):
-		return append(b, 3), true
-	}
-	return binary.LittleEndian.AppendUint64(append(b, 4), v), true
+	return tapecodec.EncodeIntN(b, n, v)
 }
 
 // drawReport renders the choices log recorded while executing an input

@@ -1,7 +1,9 @@
 package fuzztape
 
 import (
+	"bytes"
 	"fmt"
+	"maps"
 	"math/rand"
 	"runtime"
 	"runtime/debug"
@@ -50,7 +52,9 @@ var testHookGuideNext func() ([]byte, bool)
 
 // A guide directs Run's search toward inputs that reach new code.
 type guide struct {
-	counters []byte  // edge counters; nil when guided by coverage
+	counters []byte  // edge counters; nil when guided by coverage or features alone
+	cov      bool    // guided by testing.Coverage
+	token    bool    // holds guideToken
 	seen     []byte  // per counter, 1 once some case hit it
 	flaky    []byte  // per counter, 1 if it changed between identical runs
 	masked   int     // number of flaky counters
@@ -63,8 +67,15 @@ type guide struct {
 	cmp    *cmpGuide // nil unless the comparison overlay is linked
 	turns  int       // calls to next
 
-	cases    int // cases observed
-	admitted int // cases kept for reaching new code
+	proposed int // inputs the proposal function queued
+
+	feats map[uint64]bool // features reported by passing cases
+	kinds map[string]int  // distinct features per kind, for census
+	full  map[string]bool // kinds that reported a key past maxFeaturesPerKind
+
+	cases    int  // cases observed
+	admitted int  // cases kept for reaching new code
+	fresh    bool // whether end kept the last case
 	gcflags  string
 
 	// small, set for a Run of fewer than guideMinBudget cases, holds the
@@ -117,11 +128,11 @@ func newGuide(seed int64, exec func([]byte)) (g *guide, why string) {
 		guideToken.Store(false)
 		return nil, selfInstrumented(gcflags)
 	}
-	g = &guide{
-		rng:     rand.New(rand.NewSource(seed ^ guideSalt)),
-		gcflags: gcflags,
-	}
+	g = newFeatureGuide(seed)
+	g.token = true
+	g.gcflags = gcflags
 	if fallback {
+		g.cov = true
 		g.cover = coverage()
 		return g, ""
 	}
@@ -137,6 +148,18 @@ func newGuide(seed int64, exec func([]byte)) (g *guide, why string) {
 	return g, ""
 }
 
+// newFeatureGuide returns a guide that reads no counters, for a Run
+// guided only by T.Feature and the proposal function. Features are per Run, not
+// per process, so it does not take guideToken.
+func newFeatureGuide(seed int64) *guide {
+	return &guide{
+		rng:   rand.New(rand.NewSource(seed ^ guideSalt)),
+		feats: make(map[uint64]bool),
+		kinds: make(map[string]int),
+		full:  make(map[string]bool),
+	}
+}
+
 // selfInstrumented returns the line newGuide logs when fuzztape's own
 // code is instrumented. With no -d=libfuzzer in the recorded -gcflags,
 // go test -fuzz did it, which instruments every package for its own
@@ -150,7 +173,9 @@ func selfInstrumented(gcflags string) string {
 
 // release lets another Run guide.
 func (g *guide) release() {
-	guideToken.Store(false)
+	if g.token {
+		guideToken.Store(false)
+	}
 }
 
 // calibrate runs one random input three times. The first run's edges
@@ -223,15 +248,19 @@ func (g *guide) end(data []byte, log *choiceLog, ok bool) {
 	}
 	g.cases++
 	var fresh bool
-	if g.counters == nil {
+	switch {
+	case g.cov:
 		if testHookGuideRead != nil {
 			testHookGuideRead()
 		}
 		c := coverage()
 		fresh = c > g.cover
 		g.cover = max(g.cover, c)
-	} else {
+	case g.counters != nil:
 		fresh = g.novel(g.read()) > 0
+	}
+	if log != nil && log.feats != nil && g.novelFeatures(log.feats) > 0 {
+		fresh = true
 	}
 	if g.cmp != nil {
 		var m [][]byte
@@ -243,6 +272,7 @@ func (g *guide) end(data []byte, log *choiceLog, ok bool) {
 		}
 		g.queue = g.queue[:min(len(g.queue), 4*maxCmpMutants)]
 	}
+	g.fresh = fresh
 	if !fresh {
 		return
 	}
@@ -261,6 +291,64 @@ func (g *guide) end(data []byte, log *choiceLog, ok bool) {
 }
 
 const maxGuideCorpus = 256
+
+// maxFeaturesPerKind bounds the distinct features the guide records of
+// one kind. A kind with open-ended keys would otherwise admit nearly
+// every input and crowd the corpus; past the cap its new keys are not
+// new, and the census says the kind is full.
+const maxFeaturesPerKind = 1024
+
+// novelFeatures records the features in l and returns how many are new.
+func (g *guide) novelFeatures(l *featureLog) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, f := range l.fs {
+		h := f.hash()
+		if g.feats[h] {
+			continue
+		}
+		if g.kinds[f.kind] >= maxFeaturesPerKind {
+			g.full[f.kind] = true
+			continue
+		}
+		g.feats[h] = true
+		g.kinds[f.kind]++
+		n++
+	}
+	return n
+}
+
+// propose queues inputs the proposal function returned from base, alongside
+// the comparison mutants: next serves both on the same share of its
+// calls. Proposals made from an input kept as new go to the front, as
+// comparison mutants of one do; the rest wait at the back, and are
+// dropped while the queue is full. A proposal equal to base is dropped:
+// it would run base again, and be proposed again when it passed.
+func (g *guide) propose(base []byte, proposals [][]byte, fresh bool) {
+	var in [][]byte
+	for _, d := range proposals {
+		if len(in) == maxProposals {
+			break
+		}
+		if len(d) > maxMutant {
+			d = d[:maxMutant]
+		}
+		if !bytes.Equal(d, base) {
+			in = append(in, d)
+		}
+	}
+	limit := 4 * maxCmpMutants
+	if fresh {
+		g.queue = append(slices.Clip(in), g.queue...)
+		g.proposed += min(len(in), limit)
+	} else {
+		n := max(0, min(len(in), limit-len(g.queue)))
+		g.queue = append(g.queue, in[:n]...)
+		g.proposed += n
+	}
+	g.queue = g.queue[:min(len(g.queue), limit)]
+}
 
 // cmpShare bounds the comparison mutants' share of the guide's inputs:
 // next serves one on at most one call in cmpShare. Every passing case can
@@ -342,10 +430,13 @@ func extendTail(rng *rand.Rand, data []byte, log *choiceLog) []byte {
 // String describes the guidance for the seed line.
 func (g *guide) String() string {
 	var b strings.Builder
-	if g.counters == nil {
+	switch {
+	case g.cov:
 		fmt.Fprintf(&b, "-cover, %s", runtime.Version())
-	} else {
+	case g.counters != nil:
 		fmt.Fprintf(&b, "sancov %d edges, %s", len(g.counters), runtime.Version())
+	default:
+		b.WriteString("features")
 	}
 	if g.cmp != nil {
 		b.WriteString(", comparisons")
@@ -360,12 +451,27 @@ func (g *guide) census() string {
 		share = 100 * float64(g.admitted) / float64(g.cases)
 	}
 	s := fmt.Sprintf("fuzztape: guidance: %d of %d passing cases (%.1f%%) kept for reaching new code", g.admitted, g.cases, share)
-	if g.counters == nil {
-		return s + fmt.Sprintf("; statement coverage %.1f%%", 100*g.cover)
+	switch {
+	case g.cov:
+		s += fmt.Sprintf("; statement coverage %.1f%%", 100*g.cover)
+	case g.counters != nil:
+		s += fmt.Sprintf("; %d of %d edges seen, %d masked as flaky (%.1f%%)", g.edges, len(g.counters), g.masked, 100*float64(g.masked)/float64(len(g.counters)))
 	}
-	s += fmt.Sprintf("; %d of %d edges seen, %d masked as flaky (%.1f%%)", g.edges, len(g.counters), g.masked, 100*float64(g.masked)/float64(len(g.counters)))
 	if g.cmp != nil {
 		s += fmt.Sprintf("; %d comparison mutants", g.cmp.made)
+	}
+	if len(g.kinds) > 0 {
+		kinds := slices.Sorted(maps.Keys(g.kinds))
+		for i, k := range kinds {
+			kinds[i] = fmt.Sprintf("%d %q", g.kinds[k], k)
+			if g.full[k] {
+				kinds[i] += " (full)"
+			}
+		}
+		s += "; features " + strings.Join(kinds, ", ")
+	}
+	if g.proposed > 0 {
+		s += fmt.Sprintf("; %d proposed inputs", g.proposed)
 	}
 	return s
 }
@@ -379,8 +485,10 @@ func (g *guide) census() string {
 func (g *guide) rerun(name string, seed int64) string {
 	cmd := rerun(name, seed)
 	switch {
-	case g.counters == nil:
+	case g.cov:
 		return strings.Replace(cmd, "go test ", "go test -cover ", 1)
+	case g.counters == nil:
+		return cmd
 	case g.cmp != nil:
 		return strings.Replace(cmd, "go test ", "fuzztape test ", 1)
 	case g.gcflags == "":

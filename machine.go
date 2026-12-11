@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/tmc/fuzztape/internal/fuzzfile"
+	"github.com/tmc/fuzztape/internal/steering"
 )
 
 // An Op is one operation of a stateful property test.
@@ -97,6 +98,8 @@ func OpOver[S, E any](name string, candidates func(s S) []E, apply func(t *T, s 
 	}
 }
 
+type steeringConfig = steering.Config
+
 // A Machine describes a stateful property test: a system under test, a
 // set of operations, and an invariant. Each input decodes to a bounded
 // operation sequence; the invariant is checked after every applied op.
@@ -175,6 +178,7 @@ type Machine[S any] struct {
 	// r is the zero Result. [Machine.Fuzz] does not call OnFailure:
 	// go test minimizes and saves its own failures.
 	OnFailure func(t *testing.T, data []byte, r Result)
+	steeringConfig
 }
 
 // validate checks that m's configuration is well-formed before executing
@@ -375,6 +379,10 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	if why != "" {
 		t.Log(why)
 	}
+	propose := steering.Get(m.steeringConfig)
+	if g == nil && propose != nil {
+		g = newFeatureGuide(seed)
+	}
 	if g != nil {
 		defer g.release()
 		g.limit(iters)
@@ -390,6 +398,8 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	h := newHealth(m.Ops)
 	var fs failures
 	var scratch choiceLog
+	var feats featureLog
+	scratch.feats = &feats
 	subtests := bool(*subtestsFlag) || hasSubtestPattern()
 	hunt(s, iters, func(i int, d []byte) (map[string]float64, *choiceLog, bool, bool) {
 		name := fmt.Sprintf("case%04d", i)
@@ -410,6 +420,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			return r.targets, log, r.Failure == nil, fs.more()
 		}
 		scratch.reset(sw, bi, ru)
+		feats.reset()
 		log := &scratch
 		var ok bool
 		if g != nil {
@@ -441,8 +452,18 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			r = m.execDirect(t, name, d, w, ch, log)
 			ok = r.Failure == nil
 		}
+		if g == nil && feats.any() {
+			// The first input to report a T.Feature starts guidance.
+			g = newFeatureGuide(seed)
+			g.limit(iters)
+			s.guide = g
+			t.Logf("fuzztape: %s reported a feature; guided by features from here", name)
+		}
 		if g != nil {
 			g.end(d, log, ok)
+			if ok && propose != nil {
+				g.propose(d, propose(d, draws(log), g.fresh), g.fresh)
+			}
 		}
 		if ok {
 			if !r.hasApplied() {

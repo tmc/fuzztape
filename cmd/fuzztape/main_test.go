@@ -439,11 +439,11 @@ func TestGuidedTestArgs(t *testing.T) {
 		{[]string{"example.com/m"}, "/tmp/o.json", []string{"."},
 			[]string{"test", "-gcflags=example.com/m/...=-d=libfuzzer", "-overlay=/tmp/o.json", "."}},
 		{[]string{fuzztapeModule}, "", []string{"./internal/guidetest"},
-			[]string{"test", "-gcflags=github.com/tmc/fuzztape/...=-d=libfuzzer", "-gcflags=github.com/tmc/fuzztape=", "-gcflags=github.com/tmc/fuzztape/internal/fuzzfile=", "-gcflags=github.com/tmc/fuzztape/internal/guidance=", "./internal/guidetest"}},
+			[]string{"test", "-gcflags=github.com/tmc/fuzztape/...=-d=libfuzzer", "-gcflags=github.com/tmc/fuzztape=", "-gcflags=github.com/tmc/fuzztape/internal/fuzzfile=", "-gcflags=github.com/tmc/fuzztape/internal/guidance=", "-gcflags=github.com/tmc/fuzztape/internal/steering=", "-gcflags=github.com/tmc/fuzztape/internal/tapecodec=", "./internal/guidetest"}},
 		{[]string{"example.com/a", "example.com/b"}, "", []string{"./..."},
 			[]string{"test", "-gcflags=example.com/a/...=-d=libfuzzer", "-gcflags=example.com/b/...=-d=libfuzzer", "./..."}},
 		{[]string{"example.com/a", fuzztapeModule}, "", []string{"./..."},
-			[]string{"test", "-gcflags=example.com/a/...=-d=libfuzzer", "-gcflags=github.com/tmc/fuzztape/...=-d=libfuzzer", "-gcflags=github.com/tmc/fuzztape=", "-gcflags=github.com/tmc/fuzztape/internal/fuzzfile=", "-gcflags=github.com/tmc/fuzztape/internal/guidance=", "./..."}},
+			[]string{"test", "-gcflags=example.com/a/...=-d=libfuzzer", "-gcflags=github.com/tmc/fuzztape/...=-d=libfuzzer", "-gcflags=github.com/tmc/fuzztape=", "-gcflags=github.com/tmc/fuzztape/internal/fuzzfile=", "-gcflags=github.com/tmc/fuzztape/internal/guidance=", "-gcflags=github.com/tmc/fuzztape/internal/steering=", "-gcflags=github.com/tmc/fuzztape/internal/tapecodec=", "./..."}},
 	}
 	for _, tt := range tests {
 		if got := guidedTestArgs(tt.modules, tt.overlay, tt.args); !slices.Equal(got, tt.want) {

@@ -3,7 +3,8 @@ package fuzztape
 import (
 	"encoding/binary"
 	"math"
-	"math/bits"
+
+	"github.com/tmc/fuzztape/internal/tapecodec"
 )
 
 // A Tape consumes a fuzz input as a sequence of typed decisions.
@@ -199,10 +200,7 @@ func (t *Tape) intN(n int) int {
 // spin, and the fuzzing engine reports a spin as a crasher, which is a
 // bug in the harness masquerading as one in the system under test.
 func prevPow2(n int) int {
-	if n <= 1 {
-		return 1
-	}
-	return 1 << (bits.Len(uint(n-1)) - 1)
+	return tapecodec.PrevPow2(n)
 }
 
 // Bytes returns a slice of length in [0, max], drawn from the tape and

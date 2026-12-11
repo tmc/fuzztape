@@ -53,6 +53,36 @@ func ExampleT_Target() {
 	// Output: depth 12 reached: true
 }
 
+// T.Feature reports progress that edge coverage cannot see. Here a
+// dial must be turned to ten values in order, and every turn runs the
+// same code whether or not it advanced; reporting the stage makes Run
+// keep each input that reached a new one and spend part of its budget
+// on mutants of those. A feature helps when each step forward is a
+// small change to an input that reached the step before; it raises
+// the odds of the next step, it does not solve the lock. Without the
+// Feature call this seed stops at stage 5. No coverage build is needed.
+func ExampleT_Feature() {
+	withTest("Feature", func(t *testing.T) {
+		combo := []int{7, 12, 3, 9, 15, 1, 6, 10, 4, 13}
+		stage := 0
+		fuzztape.Machine[*int]{
+			Init: func(*fuzztape.T) *int { return new(int) },
+			Ops: []fuzztape.Op[*int]{
+				{Name: "dial", Apply: func(t *fuzztape.T, n *int) {
+					if *n < len(combo) && t.IntN(16) == combo[*n] {
+						*n++
+						stage = max(stage, *n)
+						t.Feature("stage", uint64(*n))
+					}
+				}},
+			},
+			MaxOps: 12,
+		}.Run(t, 2000)
+		fmt.Println("stage 7 reached:", stage >= 7)
+	}, "-fuzztape.seed=6")
+	// Output: stage 7 reached: true
+}
+
 // Go examples have no *testing.T. withTest runs the example in a child
 // test so it gets a real test handle, and go test still checks what it
 // prints. args are extra flags for the child.
@@ -77,7 +107,8 @@ func withTest(name string, f func(*testing.T), args ...string) {
 var exampleT *testing.T // set only in the child
 
 var docExamples = map[string]func(){
-	"Health": ExampleHealth,
+	"Feature": ExampleT_Feature,
+	"Health":  ExampleHealth,
 
 	"Target": ExampleT_Target,
 }

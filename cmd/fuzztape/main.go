@@ -486,7 +486,13 @@ const fuzztapeModule = "github.com/tmc/fuzztape"
 // enginePackages are the packages fuzztape's search is built from, which
 // are never instrumented for guidance. They matter only in fuzztape's
 // own module: another module's pattern does not match them.
-var enginePackages = []string{fuzztapeModule, fuzztapeModule + "/internal/fuzzfile", fuzztapeModule + "/internal/guidance"}
+var enginePackages = []string{
+	fuzztapeModule,
+	fuzztapeModule + "/internal/fuzzfile",
+	fuzztapeModule + "/internal/guidance",
+	fuzztapeModule + "/internal/steering",
+	fuzztapeModule + "/internal/tapecodec",
+}
 
 // guidedTest runs go test with args, built for coverage guidance, and
 // returns its exit code.
