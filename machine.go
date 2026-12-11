@@ -395,7 +395,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			r, log, novel := m.again(t, name, d, w, &fs, sw, bi)
 			if novel {
 				t.Logf("fuzztape: %s fails differently from the %d failure(s) before it", name, len(fs.found)-1)
-				m.reportFailure(t, d, r.Failure, w)
+				m.reportFailureWith(t, uint64(seed), d, r.Failure, len(r.Records), w)
 			}
 			if r.Failure == nil && !r.hasApplied() {
 				log = nil
@@ -418,7 +418,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			ran := false
 			ok = t.Run(name, func(t *testing.T) {
 				ran = true
-				m.runTape(t, d, true, nil, &r, w, ch, log)
+				m.runTapeLog(t, d, true, false, nil, &r, w, ch, log)
 			})
 			// A case -test.run filtered out never ran: it is not a case
 			// that applied no op, and counting it as one fails the health
@@ -443,7 +443,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			return r.targets, log, true, !h.stop(m.Health, iters)
 		}
 		fs.add(t, r.Failure)
-		m.reportFailure(t, d, r.Failure, w)
+		m.reportFailureWith(t, uint64(seed), d, r.Failure, len(r.Records), w)
 		return nil, log, false, failuresFlag.all && !m.Bubble && !failFast() && fs.more()
 	})
 	if len(s.labels) > 0 {
@@ -491,7 +491,7 @@ func (m Machine[S]) execDirect(t *testing.T, name string, data []byte, w *watchd
 	}
 	var again Result
 	t.Run(name, func(t *testing.T) {
-		m.runTape(t, data, true, nil, &again, w, nil, nil)
+		m.runTapeLog(t, data, true, false, nil, &again, w, nil, nil)
 		if again.Failure == nil {
 			t.Errorf("%s", r.Failure.Message)
 			t.Logf("fuzztape: passed when run again under the test; op sequence when it failed (%d ops):\n\t%s",
@@ -558,29 +558,43 @@ func escapeName(name string) string {
 	return b.String()
 }
 
-// reportFailure shrinks a failing input, which failed as found, logs the
-// result, and saves it as a seed for permanent replay.
-func (m Machine[S]) reportFailure(t *testing.T, data []byte, found *Failure, w *watchdog) {
+// reportFailureWith shrinks data, saves it as a seed, and logs the shrunk op
+// sequence and replay token before the raw bytes and draws report.
+func (m Machine[S]) reportFailureWith(t *testing.T, seed uint64, data []byte, found *Failure, origOps int, w *watchdog) {
 	out, cost := m.shrink(t, data, found, w)
-	if bytes.Equal(out, data) {
-		t.Logf("fuzztape: failing input, not shrunk, %d bytes: %x", len(data), data)
-	} else {
-		t.Logf("fuzztape: shrunk failing input to %d bytes: %x", len(out), out)
-	}
+	shrunk := !bytes.Equal(out, data)
 	data = out
 	// The seed is saved before draws executes the input once more, so a
 	// test killed at its deadline during that execution has it.
-	if path, err := writeCorpusFile(m.Name, data); err != nil {
-		t.Logf("fuzztape: save corpus file: %v", err)
+	path, saveErr := writeCorpusFile(m.Name, data)
+	var report string
+	var r Result
+	hasReport := false
+	if td, ok := t.Deadline(); !fits(time.Now(), td, ok, cost) {
+		t.Logf("fuzztape: no time left before the test's deadline to report the op sequence and draws; run the replay command below to see them")
+	} else {
+		report, r = m.draws(t, data)
+		hasReport = true
+	}
+	if hasReport {
+		shrunkOps := len(r.Records)
+		if origOps > shrunkOps {
+			t.Logf("fuzztape: shrunk %d ops -> %d ops", origOps, shrunkOps)
+		}
+		t.Logf("fuzztape: op sequence (%d ops):\n\t%s", shrunkOps, strings.Join(formatRecords(r.Records), "\n\t"))
+	}
+	t.Logf("fuzztape: replay: %s", rerunReplay(t.Name(), seed, data))
+	if !shrunk {
+		t.Logf("fuzztape: failing input, not shrunk, %d bytes: %x", len(data), data)
+	} else {
+		t.Logf("fuzztape: shrunk failing input to %d bytes: %x", len(data), data)
+	}
+	if saveErr != nil {
+		t.Logf("fuzztape: save corpus file: %v", saveErr)
 	} else {
 		t.Logf("fuzztape: saved failing input to %s", path)
 	}
-	var report string
-	var r Result
-	if td, ok := t.Deadline(); !fits(time.Now(), td, ok, cost) {
-		t.Logf("fuzztape: no time left before the test's deadline to report the draws")
-	} else {
-		report, r = m.draws(t, data)
+	if hasReport {
 		t.Log(report)
 	}
 	if artifactsEnabled() {
@@ -722,6 +736,10 @@ func corpusEntries(dir string) ([]os.DirEntry, error) {
 // the shrink attempts that follow, which by then are reporting the
 // leaks of every attempt before them.
 func (m Machine[S]) runTape(t *testing.T, data []byte, stacks bool, splits *[]int, out *Result, w *watchdog, h *health, log *choiceLog) {
+	m.runTapeLog(t, data, stacks, true, splits, out, w, h, log)
+}
+
+func (m Machine[S]) runTapeLog(t *testing.T, data []byte, stacks, logOps bool, splits *[]int, out *Result, w *watchdog, h *health, log *choiceLog) {
 	// Registered first, so it runs last: the input has completed, for
 	// the watchdog's purposes, once everything else here has run.
 	defer w.tick()
@@ -745,7 +763,7 @@ func (m Machine[S]) runTape(t *testing.T, data []byte, stacks bool, splits *[]in
 				}
 			}
 		}
-		if t.Failed() {
+		if t.Failed() && logOps {
 			t.Logf("fuzztape: op sequence (%d ops):\n\t%s", len(applied), strings.Join(applied, "\n\t"))
 		}
 	}()

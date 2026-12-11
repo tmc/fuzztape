@@ -142,7 +142,10 @@ func (s *choiceShrinker) shrink() []byte {
 		s.shiftPairs()
 		s.shiftSuffixes()
 		if !s.key.less(before) {
-			break
+			s.deleteAndRaise()
+			if !s.key.less(before) {
+				break
+			}
 		}
 	}
 	return s.data
@@ -263,6 +266,113 @@ func (s *choiceShrinker) deleteSpans() {
 			continue
 		}
 		s.try(slices.Concat(s.data[:c.off], enc, s.data[c.off+c.n:s.log.choices[sp.start].off], s.data[s.end(sp.end):]))
+	}
+}
+
+// deleteAndRaise deletes one span (or, when no inner spans exist, one
+// choice) and raises another integer choice in the same candidate, keeping
+// the edit only if it strictly reduces the choice count. This escapes local
+// minima where deleting an op alone breaks a threshold that raising a
+// remaining op's selector or argument restores — for example, shrinking
+// Add(1)×3 to Add(1), Add(2).
+//
+// It runs only after the cheaper passes reach a fixed point, and bounds its
+// attempts per call so shrink-time overhead stays small.
+func (s *choiceShrinker) deleteAndRaise() {
+	if len(s.log.choices) < 2 || s.spent() {
+		return
+	}
+	const (
+		window      = 8
+		maxAttempts = 64
+	)
+	limit := min(s.budget, s.attempts+maxAttempts)
+	tryRange := func(delStart, delEnd int) bool {
+		if delEnd <= delStart || delEnd > len(s.log.choices) {
+			return false
+		}
+		if delStart == 0 && delEnd == len(s.log.choices) {
+			return false
+		}
+		delOff := s.log.choices[delStart].off
+		delEndOff := s.end(delEnd)
+
+		tryRaise := func(i int) bool {
+			c := s.log.choices[i]
+			if c.kind != intNChoice || c.n == 0 || c.value+1 >= c.bound {
+				return false
+			}
+			// Try max value first (hits the top op/bound in one attempt;
+			// minimizeChoices will then lower it), then value+1, and a
+			// midpoint for small-bound selectors.
+			maxV := c.bound - 1
+			var cands [3]uint64
+			nc := 0
+			cands[nc] = maxV
+			nc++
+			if c.value+1 < maxV {
+				cands[nc] = c.value + 1
+				nc++
+				if mid := c.value + (maxV-c.value)/2; mid > c.value+1 && mid < maxV {
+					cands[nc] = mid
+					nc++
+				}
+			}
+			for _, v := range cands[:nc] {
+				if s.attempts >= limit || s.spent() {
+					return false
+				}
+				enc, ok := s.encode(s.data, c, v)
+				if !ok {
+					continue
+				}
+				var d []byte
+				if i < delStart {
+					d = slices.Concat(s.data[:c.off], enc, s.data[c.off+c.n:delOff], s.data[delEndOff:])
+				} else {
+					d = slices.Concat(s.data[:delOff], s.data[delEndOff:c.off], enc, s.data[c.off+c.n:])
+				}
+				if s.tryShorter(d) {
+					return true
+				}
+			}
+			return false
+		}
+
+		// Check choices just before the deleted range first, then just after.
+		for i := delStart - 1; i >= max(0, delStart-window) && s.attempts < limit && !s.spent(); i-- {
+			if tryRaise(i) {
+				return true
+			}
+		}
+		for i := delEnd; i < min(len(s.log.choices), delEnd+window) && s.attempts < limit && !s.spent(); i++ {
+			if tryRaise(i) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// First try deleting whole spans (ops, slice elements, generator draws),
+	// last to first.
+	for k := len(s.log.spans) - 1; k >= 0 && s.attempts < limit && !s.spent(); k-- {
+		if k >= len(s.log.spans) {
+			continue
+		}
+		sp := s.log.spans[k]
+		if tryRange(sp.start, sp.end) {
+			return
+		}
+	}
+
+	// Fallback for unspanned compact logs: delete a single choice and raise
+	// a nearby choice.
+	if len(s.log.spans) <= 1 && len(s.log.choices) <= 16 {
+		for del := len(s.log.choices) - 1; del >= 0 && s.attempts < limit && !s.spent(); del-- {
+			if tryRange(del, del+1) {
+				return
+			}
+		}
 	}
 }
 
