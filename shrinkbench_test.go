@@ -70,9 +70,9 @@ func newBenchCase[S any](name, want string, m Machine[S], minimal, larger []byte
 // with choices false the byte passes alone.
 func useShrinker(t *testing.T, choices bool) {
 	if choices {
-		t.Setenv(shrinkEnv, "")
+		setShrink(t, "choices")
 	} else {
-		t.Setenv(shrinkEnv, "bytes")
+		setShrink(t, "bytes")
 	}
 }
 
@@ -542,10 +542,10 @@ func TestChoiceShrinkMinimum(t *testing.T) {
 }
 
 // TestShrinkEnv checks that the choice shrinker is the default and that
-// FUZZTAPE_SHRINK=bytes selects the byte passes alone, which on the
+// -fuzztape.shrink=bytes selects the byte passes alone, which on the
 // int>=1000 case stop short of push(1000): the IntN encoding of 2^20 is
 // shorter in bytes, so the byte passes prefer it.
-func TestShrinkEnv(t *testing.T) {
+func TestShrinkSetting(t *testing.T) {
 	c := benchCases()[0]
 	if c.name != "int>=1000" {
 		t.Fatalf("first bench case is %s, want int>=1000", c.name)
@@ -555,14 +555,13 @@ func TestShrinkEnv(t *testing.T) {
 		env     string
 		minimal bool
 	}{
-		{"", true},
-		{"choice", true},
+		{"choices", true},
 		{"bytes", false},
 	} {
-		t.Setenv(shrinkEnv, tt.env)
+		setShrink(t, tt.env)
 		got := render(c.exec(c.shrink(t, in)))
 		if (got == c.want) != tt.minimal {
-			t.Errorf("FUZZTAPE_SHRINK=%q: shrunk to %s; want minimum %s: %v", tt.env, got, c.want, tt.minimal)
+			t.Errorf("-fuzztape.shrink=%s: shrunk to %s; want minimum %s: %v", tt.env, got, c.want, tt.minimal)
 		}
 	}
 }
@@ -830,4 +829,14 @@ func TestLockstepShrink(t *testing.T) {
 			t.Fatalf("shrunk quad = %v, want [50 51 52 53]", got)
 		}
 	})
+}
+
+// setShrink sets -fuzztape.shrink to v for the rest of t.
+func setShrink(t *testing.T, v string) {
+	t.Helper()
+	old := *shrinkFlag
+	t.Cleanup(func() { *shrinkFlag = old })
+	if err := shrinkFlag.Set(v); err != nil {
+		t.Fatal(err)
+	}
 }

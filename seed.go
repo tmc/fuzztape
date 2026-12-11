@@ -2,7 +2,6 @@ package fuzztape
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"hash/fnv"
 	"os"
@@ -13,24 +12,12 @@ import (
 	"time"
 )
 
-// seedFlag is registered only in a test binary, so that a program that
-// imports the package for Machine.Exec does not find a fuzztape flag on
-// its command line. A program that runs tests some other way, through
-// testing.Main, takes the same values from $FUZZTAPE_SEED instead; a
-// malformed one is reported by the first Run, in seedErr.
+// seedFlag is the -fuzztape.seed setting.
 var seedFlag = func() *seedValue {
 	v := new(seedValue)
-	if testing.Testing() {
-		flag.Var(v, "fuzztape.seed", "seed for fuzztape Machine.Run case generation: an integer, \"random\" (the default) for a fresh one per run, or \"name\" to derive it from the test name")
-	} else if s := os.Getenv("FUZZTAPE_SEED"); s != "" {
-		if err := v.Set(s); err != nil {
-			seedErr = fmt.Errorf("fuzztape: FUZZTAPE_SEED=%s: %w", s, err)
-		}
-	}
+	setting("seed", "seed for fuzztape Machine.Run case generation: an integer, \"random\" (the default) for a fresh one per run, or \"name\" to derive it from the test name", v)
 	return v
 }()
-
-var seedErr error
 
 // A seedValue is the -fuzztape.seed flag. Its zero value, the flag
 // unset, draws a fresh seed for each Run, as "random" does.
@@ -97,24 +84,16 @@ func rerun(name string, seed int64) string {
 	return fmt.Sprintf("go test -run '^%s$' -fuzztape.seed=%d", regexp.QuoteMeta(top), seed)
 }
 
-// subtestsFlag is the -fuzztape.subtests flag, registered only in a test
-// binary, like seedFlag.
-var subtestsFlag = func() *bool {
-	b := new(bool)
-	if testing.Testing() {
-		flag.BoolVar(b, "fuzztape.subtests", false, "run each Machine.Run random case in its own caseNNNN subtest")
-	}
+// subtestsFlag is the -fuzztape.subtests setting.
+var subtestsFlag = func() *boolSetting {
+	b := new(boolSetting)
+	setting("subtests", "run each Machine.Run random case in its own caseNNNN subtest", b)
 	return b
 }()
 
-// replayFlag is the -fuzztape.replay flag, registered only in a test
-// binary, like seedFlag. Outside a test binary, FUZZTAPE_REPLAY sets it.
-var replayFlag = func() *string {
-	s := new(string)
-	if testing.Testing() {
-		flag.StringVar(s, "fuzztape.replay", "", "replay a single shrunk case from a fuzztape replay token (ft1_...)")
-	} else if v := os.Getenv("FUZZTAPE_REPLAY"); v != "" {
-		*s = v
-	}
+// replayFlag is the -fuzztape.replay setting.
+var replayFlag = func() *stringSetting {
+	s := new(stringSetting)
+	setting("replay", "replay a single shrunk case from a fuzztape replay token (ft1_...)", s)
 	return s
 }()

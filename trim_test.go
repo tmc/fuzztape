@@ -12,9 +12,9 @@ import (
 // leaves no such tail on the canary machine, so only the bytes run pins
 // the trim.
 func TestShrinkDropsUnreadTail(t *testing.T) {
-	for _, shrinker := range []string{"choice", "bytes"} {
+	for _, shrinker := range []string{"choices", "bytes"} {
 		t.Run(shrinker, func(t *testing.T) {
-			t.Setenv(shrinkEnv, shrinker)
+			setShrink(t, shrinker)
 			checkShrinkDropsUnreadTail(t)
 		})
 	}
@@ -48,9 +48,9 @@ func checkShrinkDropsUnreadTail(t *testing.T) {
 // one-element list. The empty list then had to be deleted too, but
 // deletion ran only before bisection.
 func TestShrinkDeletesOpsAfterBisection(t *testing.T) {
-	for _, shrinker := range []string{"choice", "bytes"} {
+	for _, shrinker := range []string{"choices", "bytes"} {
 		t.Run(shrinker, func(t *testing.T) {
-			t.Setenv(shrinkEnv, shrinker)
+			setShrink(t, shrinker)
 			m := Machine[struct{}]{
 				Init: func(*T) struct{} { return struct{}{} },
 				Ops: []Op[struct{}]{{
@@ -84,7 +84,7 @@ func TestShrinkDeletesOpsAfterBisection(t *testing.T) {
 // failing op used to be kept, and a shorter input of several ops
 // replaced the one-op input.
 func TestShrinkKeepsFailingOp(t *testing.T) {
-	t.Setenv(shrinkEnv, "bytes")
+	setShrink(t, "bytes")
 	m := Machine[struct{}]{
 		Init: func(*T) struct{} { return struct{}{} },
 		Ops: []Op[struct{}]{{

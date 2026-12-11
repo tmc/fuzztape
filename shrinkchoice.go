@@ -3,13 +3,41 @@ package fuzztape
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"slices"
 )
 
-// shrinkEnv names the environment variable that, set to "bytes", makes a
-// test binary shrink with the byte passes alone, as it did before the
-// choice shrinker became the default.
-const shrinkEnv = "FUZZTAPE_SHRINK"
+// shrinkFlag is the -fuzztape.shrink setting. Set to "bytes", it makes
+// Run shrink with the byte passes alone, as it did before the choice
+// shrinker became the default.
+var shrinkFlag = func() *shrinkValue {
+	v := new(shrinkValue)
+	setting("shrink", "how fuzztape shrinks a failing input: \"choices\" (the default) edits the choices it decoded to, \"bytes\" runs the byte passes alone", v)
+	return v
+}()
+
+// A shrinkValue is the -fuzztape.shrink setting. Its zero value is
+// "choices".
+type shrinkValue struct{ bytes bool }
+
+func (v *shrinkValue) String() string {
+	if v.bytes {
+		return "bytes"
+	}
+	return "choices"
+}
+
+func (v *shrinkValue) Set(s string) error {
+	switch s {
+	case "choices":
+		v.bytes = false
+	case "bytes":
+		v.bytes = true
+	default:
+		return errors.New("want \"choices\" or \"bytes\"")
+	}
+	return nil
+}
 
 // choiceBudget bounds the attempts the choice passes make before the byte
 // passes run as a fallback.

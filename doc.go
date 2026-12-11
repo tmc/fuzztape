@@ -79,8 +79,7 @@ When a case fails, [Machine.Run] replays it to confirm that it fails,
 shrinks it by editing the choices it decoded to (op selections,
 integers, lengths, bytes), and saves the smallest input that still fails
 the same way. An input that does not fail again is saved unshrunk.
-Setting FUZZTAPE_SHRINK=bytes in the environment shrinks with the
-byte-level passes alone, an escape hatch for a machine the choice
+-fuzztape.shrink=bytes shrinks with the byte-level passes alone, an escape hatch for a machine the choice
 shrinker handles badly. With [Machine.Name] unset, Run saves under a
 directory named for the test.
 
@@ -90,13 +89,15 @@ if higher) and still replays every saved input.
 
 [Machine.Run] seeds its random cases from the clock, so repeated runs
 try new inputs, and logs the seed with the go test command that reruns
-it. Two flags change that:
+it. Three flags change that:
 
   - -fuzztape.seed=N pins the seed; -fuzztape.seed=name derives it from
     the test's name, for a gate that tries the same inputs every run.
   - -fuzztape.failures=all keeps searching after the first failure and
     reports each failure of a different kind, where Run otherwise stops
     at the first.
+  - -fuzztape.replay=ft1_... runs only the case in a replay token, which
+    a failing Run prints: no search, no shrinking, no corpus writes.
 
 Compiled with -gcflags=<module>/...=-d=libfuzzer, a test binary has
 edge counters, and [Machine.Run] guides its search by them without
@@ -114,6 +115,12 @@ prints a few lines per Run, not one per case; a failing case is
 reported in a subtest named for it, such as TestStack/case0042.
 -fuzztape.subtests runs every case in its own subtest, as does a
 -test.run pattern containing a '/'.
+
+Every fuzztape setting is a -fuzztape.name flag in a go test binary. A
+program that runs tests some other way, such as through testing.Main,
+has no fuzztape flags and takes the same values from the environment
+instead: FUZZTAPE_SEED, FUZZTAPE_FAILURES, FUZZTAPE_SUBTESTS,
+FUZZTAPE_SHRINK and FUZZTAPE_REPLAY.
 
 Setting [Machine.Bubble] runs each case inside a [testing/synctest]
 bubble: time is virtual, and the bubble's exit check turns every case

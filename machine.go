@@ -346,9 +346,12 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	if m.Name == "" {
 		m.Name = defaultName(t)
 	}
+	if settingErr != nil {
+		t.Fatal(settingErr)
+	}
 	w := m.startWatchdog()
 	defer w.stop()
-	if tok := *replayFlag; tok != "" {
+	if tok := string(*replayFlag); tok != "" {
 		m.runReplayToken(t, tok, w)
 		return
 	}
@@ -363,9 +366,6 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			t.Logf("fuzztape: -short: scaling %d cases to %d", iters, n)
 			iters = n
 		}
-	}
-	if seedErr != nil {
-		t.Fatal(seedErr)
 	}
 	seed := seedFlag.seed(t.Name())
 	g, why := newGuide(seed, func(d []byte) { m.execT(t, d, w, nil, nil) })
@@ -386,7 +386,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	}
 	h := newHealth(m.Ops)
 	var fs failures
-	subtests := *subtestsFlag || hasSubtestPattern()
+	subtests := bool(*subtestsFlag) || hasSubtestPattern()
 	hunt(s, iters, func(i int, d []byte) (map[string]float64, *choiceLog, bool, bool) {
 		name := fmt.Sprintf("case%04d", i)
 		sw := swarmFor(s, m.Ops)
@@ -906,7 +906,7 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 // It edits the choices the input decodes to (see choiceShrinker), and
 // then runs the byte passes of shrinkBytes as a fallback, keeping an
 // edit only if it is smaller in the choice order. Setting
-// FUZZTAPE_SHRINK=bytes runs the byte passes alone. Every execution
+// -fuzztape.shrink=bytes runs the byte passes alone. Every execution
 // goes through execT, so under Bubble it runs in a bubble on t.
 //
 // "The same way" is the part that makes the result trustworthy. A
@@ -1135,7 +1135,7 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 		}
 		return d
 	}
-	if os.Getenv(shrinkEnv) != "bytes" {
+	if !shrinkFlag.bytes {
 		run := func(d []byte) (*choiceLog, bool) {
 			log := new(choiceLog)
 			return log, attempt(d, nil, log)

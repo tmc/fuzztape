@@ -87,7 +87,7 @@ var flakyInput = bytes.Repeat([]byte{0xff}, 16)
 // is not returned, and a failure that reproduces on some replays still
 // shrinks.
 //
-// The tests pin the default shrinker. Under FUZZTAPE_SHRINK=bytes the
+// The tests pin the default shrinker. Under -fuzztape.shrink=bytes the
 // "seen" case shrinks to put(1) put(128) instead, which fails as a
 // function of its input and is a correct result, but one that does not
 // exercise the final check.

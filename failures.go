@@ -7,13 +7,10 @@ import (
 	"time"
 )
 
-// failuresFlag is the -fuzztape.failures flag, registered only in a test
-// binary as seedFlag is.
+// failuresFlag is the -fuzztape.failures setting.
 var failuresFlag = func() *failuresValue {
 	v := new(failuresValue)
-	if testing.Testing() {
-		flag.Var(v, "fuzztape.failures", "how many failures fuzztape Machine.Run reports: \"first\" (the default) stops at the first, \"all\" keeps searching and reports each distinct one")
-	}
+	setting("failures", "how many failures fuzztape Machine.Run reports: \"first\" (the default) stops at the first, \"all\" keeps searching and reports each distinct one", v)
 	return v
 }()
 
