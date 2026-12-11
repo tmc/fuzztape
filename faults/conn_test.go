@@ -243,3 +243,22 @@ func TestConnBubbleWithPipe(t *testing.T) {
 		t.Fatalf("expected both injected fault and clean echo under Bubble; sawFault=%v sawEcho=%v", sawFault, sawEcho)
 	}
 }
+
+func TestNewNilPanics(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		f    func()
+	}{
+		{"NewConn", func() { faults.NewConn(nil) }},
+		{"NewFS", func() { faults.NewFS(nil) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s(nil) did not panic", tt.name)
+				}
+			}()
+			tt.f()
+		})
+	}
+}

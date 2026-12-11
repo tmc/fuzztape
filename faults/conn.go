@@ -30,7 +30,11 @@ type Conn struct {
 }
 
 // NewConn returns a Conn wrapping c with no faults armed.
+// It panics if c is nil.
 func NewConn(c net.Conn) *Conn {
+	if c == nil {
+		panic("faults: NewConn: nil net.Conn")
+	}
 	return &Conn{
 		conn: c,
 		rw:   ReadWriter{RW: c},

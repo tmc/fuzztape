@@ -25,7 +25,11 @@ type FS struct {
 }
 
 // NewFS returns an FS wrapping fsys with no faults armed.
+// It panics if fsys is nil.
 func NewFS(fsys fs.FS) *FS {
+	if fsys == nil {
+		panic("faults: NewFS: nil fs.FS")
+	}
 	return &FS{fsys: fsys}
 }
 
