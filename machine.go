@@ -980,20 +980,23 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 // takes the identity from the first replay that fails.
 //
 // The result is replayed too, and must fail as reliably as data did: on
-// every one of confirmReplays replays if data did, and on one of them if
-// data also passed. A candidate that fails with probability p passes the
-// first rule with probability p^4 (6% for p = 0.5) and the second with
-// 1-(1-p)^4 (94% for p = 0.5), so a failure that reproduces every time is
-// not traded for a smaller one that reproduces sometimes. A machine that
-// fails deterministically pays confirmReplays replays at each end, and
-// nothing per attempt.
+// every one of n replays if data did, and on one of confirmReplays if
+// data also passed. n is at least confirmReplays and grows with the time
+// the search took, up to maxConfirmReplays, so that the extra replays
+// cost at most an eighth of it. A candidate that fails with probability
+// p passes the first rule with probability p^n (6% for p = 0.5 and n =
+// 4, 0.002% for n = 16) and the second with 1-(1-p)^4 (94% for p =
+// 0.5), so a failure that reproduces every time is not traded for a
+// smaller one that reproduces sometimes. A machine that fails
+// deterministically pays those replays at each end, and nothing per
+// attempt.
 //
 // The smallest inputs of a real system often fail only sometimes when
 // larger ones fail every time: a fault that needs a race to land. So
-// when the result fails the rule, shrink tries the last
-// fallbackCandidates smaller inputs the search kept before it, newest
-// first, by the same rule, and returns the first that passes, or data if
-// none does.
+// when the result fails the rule, shrink tries up to fallbackCandidates
+// of the smaller inputs the search kept before it, newest first and then
+// at exponentially growing distances back, by the same rule, and returns
+// the first that passes, or data if none does.
 //
 // Shrinking stops at a deadline (see shrinkDeadline) and reports the
 // smallest failing input found by then. A replay that might not finish,
@@ -1042,6 +1045,7 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, found *Failure, w *watchdo
 	}
 	cost = dataCost
 	var kept []keptInput
+	start := time.Now()
 	out = m.reduce(t, data, w, want, &cost, &kept)
 	if bytes.Equal(out, data) {
 		return data, dataCost
@@ -1050,17 +1054,23 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, found *Failure, w *watchdo
 	// data did, and on one of confirmReplays if data was seen to pass.
 	// A failure that fails every time is not traded for one that fails
 	// sometimes. Replaying stops as soon as the outcome is decided.
-	need := 1
+	need, most := 1, confirmReplays
 	if hits == runs {
-		need = confirmReplays
+		need = confirmCount(time.Since(start), cost)
+		most = need
 	}
 	// confirm replays d until it has failed as found need times or can
 	// no longer, and reports how often it did. timeout reports that a
-	// replay was not started for lack of time.
+	// replay was not started for lack of time, before d had failed
+	// confirmReplays times in a row; past that, the deadline cuts the
+	// extra replays short and d counts as confirmed.
 	confirm := func(d []byte, cost *time.Duration) (dHits, dRuns int, timeout bool) {
-		for dHits < need && dRuns-dHits <= confirmReplays-need && dRuns < confirmReplays {
+		for dHits < need && dRuns-dHits <= most-need && dRuns < most {
 			f, ok := replay(d, cost)
 			if !ok {
+				if dHits == dRuns && dHits >= confirmReplays {
+					return need, dRuns, false
+				}
 				return dHits, dRuns, true
 			}
 			dRuns++
@@ -1083,7 +1093,10 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, found *Failure, w *watchdo
 	// does when its result does not. The newest few are tried, newest
 	// first, by the same rule.
 	tried := 0
-	for i := len(kept) - 1; i >= 0 && tried < fallbackCandidates; i-- {
+	for i, step := len(kept)-1, 1; i >= 0 && tried < fallbackCandidates; i -= step {
+		if tried >= 3 {
+			step *= 2
+		}
 		c := kept[i]
 		if bytes.Equal(c.data, out) {
 			continue
@@ -1104,8 +1117,10 @@ func (m Machine[S]) shrink(t *testing.T, data []byte, found *Failure, w *watchdo
 }
 
 // fallbackCandidates is how many of the inputs reduce kept before its
-// result shrink tries when the result does not fail reliably enough.
-const fallbackCandidates = 3
+// result shrink tries when the result does not fail reliably enough:
+// the newest three, then inputs 2, 4, 8, ... further back, since a
+// search that drifted into flaky inputs usually kept many in a row.
+const fallbackCandidates = 8
 
 // A keptInput is an input reduce saw fail as wanted, and how long its
 // execution took.
@@ -1125,6 +1140,29 @@ func fits(now, deadline time.Time, has bool, need time.Duration) bool {
 // failure before shrinking it (FIRST_CHECK_REPLAYS in libhegel's
 // test_runner.rs).
 const confirmReplays = 4
+
+// maxConfirmReplays bounds the replays shrink makes of its result when
+// the input failed on every replay (see confirmCount).
+const maxConfirmReplays = 16
+
+// confirmCount returns how many times in a row shrink requires its
+// result to fail, when the input failed every time: confirmReplays, and
+// as many more, up to maxConfirmReplays, as fit in an eighth of the time
+// the search took or in confirmSlack, whichever is longer, at cost each.
+// A machine that runs in microseconds pays 16 replays, which let a
+// result that fails half the time through once in 65536 shrinks rather
+// than once in 16.
+func confirmCount(search, cost time.Duration) int {
+	if cost <= 0 {
+		return maxConfirmReplays
+	}
+	extra := max(search/8, confirmSlack) / cost
+	return int(min(confirmReplays+extra, maxConfirmReplays))
+}
+
+// confirmSlack is the time shrink may spend on extra replays of its
+// result however short the search was.
+const confirmSlack = 100 * time.Millisecond
 
 // reduce is shrink's search: it returns the smallest input it finds that
 // fails as want, starting from data. *cost is how long data takes to

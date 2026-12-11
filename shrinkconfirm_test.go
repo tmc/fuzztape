@@ -3,8 +3,10 @@ package fuzztape
 import (
 	"bytes"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -15,6 +17,7 @@ import (
 var (
 	flakyExecs int
 	flakySeen  map[int]bool
+	flakyCoin  *rand.Rand
 )
 
 // flaky returns a machine whose failure is not a function of its input,
@@ -32,6 +35,9 @@ var (
 //     passes through steady inputs on its way to a flaky one.
 //   - "switch": every put fails at site A on the first execution and at
 //     site B on every later one, so a replay fails, but not as found.
+//   - "coin": put(v) fails at site A when v >= 50, as a function of the
+//     input, and when v < 50 on a coin flip from flakyCoin. The input
+//     fails every time; a smaller one may fail half the time.
 //   - "steady": put(v) fails at site A when v >= 50, as a function of
 //     the input, and when v < 50 on odd executions only. The input fails
 //     every time; a smaller one may fail only every other time.
@@ -55,6 +61,10 @@ func flaky(kind string, bubble bool) Machine[*int] {
 		case "alternate":
 			if flakyExecs%2 == 1 {
 				t.Fatalf("site A")
+			}
+		case "coin":
+			if v >= 50 || flakyCoin.Intn(2) == 0 {
+				t.Fatalf("site A: %d", v)
 			}
 		case "steady":
 			if v >= 50 || flakyExecs%2 == 1 {
@@ -117,6 +127,33 @@ func TestShrinkConfirm(t *testing.T) {
 			out, _ := m.shrink(t, flakyInput, want, nil)
 			tt.check(t, m, out)
 		})
+	}
+}
+
+// TestShrinkConfirmCoin checks that shrinking an input that fails every
+// time returns one that fails every time, when smaller inputs fail half
+// the time at random. With four confirming replays a result that fails
+// half the time was returned in about one shrink in 16; the mcptest
+// spike saw its shrunk inputs turn flaky this way.
+func TestShrinkConfirmCoin(t *testing.T) {
+	useShrinker(t, true)
+	const trials = 200
+	flakyResults := 0
+	for seed := range int64(trials) {
+		m := flaky("coin", false)
+		flakyCoin = rand.New(rand.NewSource(seed))
+		want := m.exec1(flakyInput, nil, nil).Failure
+		out, _ := m.shrink(t, flakyInput, want, nil)
+		for _, r := range m.exec1(out, nil, nil).Records {
+			if v, _ := strconv.Atoi(r.Args); v < 50 {
+				flakyResults++
+				t.Logf("seed %d: shrunk %x to %x (%s), which fails half the time", seed, flakyInput, out, render(m.exec1(out, nil, nil)))
+				break
+			}
+		}
+	}
+	if flakyResults > 0 {
+		t.Errorf("%d of %d shrinks returned an input that fails half the time; want 0", flakyResults, trials)
 	}
 }
 
