@@ -100,8 +100,10 @@ different kind. A passing case runs without a subtest of its own, so
 for it, such as `TestStack/case0042`, and `-fuzztape.subtests` runs
 every case in its own subtest.
 
-A failing `Run` also prints a replay token. `-fuzztape.replay=ft1_...`
-runs exactly that case again, with no search and no shrinking.
+A failing `Run` or `Fuzz` also prints a replay token. `-fuzztape.replay=ft1_...`
+runs exactly that case again, with no search and no shrinking, and fails
+if the case no longer selects the ops it did, as after renaming or
+reordering them.
 `-fuzztape.shrink=bytes` shrinks with the byte passes alone, for a
 machine the default shrinker handles badly.
 

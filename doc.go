@@ -97,7 +97,10 @@ it. Three flags change that:
     reports each failure of a different kind, where Run otherwise stops
     at the first.
   - -fuzztape.replay=ft1_... runs only the case in a replay token, which
-    a failing Run prints: no search, no shrinking, no corpus writes.
+    a failing Run or Fuzz prints: no search, no shrinking, no corpus
+    writes. The token records the ops the case selected, and the replay
+    fails if the input now selects different ones, as it can after the
+    ops are renamed, reordered or reweighted.
 
 Compiled with -gcflags=<module>/...=-d=libfuzzer, a test binary has
 edge counters, and [Machine.Run] guides its search by them without

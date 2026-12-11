@@ -212,6 +212,14 @@ func (m Machine[S]) validate() error {
 // something else, the target and [Machine.Run] use different corpora,
 // and Fuzz logs that.
 //
+// When an input fails, Fuzz logs a replay token for it, as Run does
+// for the inputs it shrinks: the logged go test command, with
+// -fuzztape.replay, runs that one input in this target again and
+// checks that it still selects the same ops. Under go test -fuzz the
+// token carries the input go test minimized and saved in testdata/fuzz.
+// With -fuzztape.replay set, Fuzz runs that one input and skips the
+// rest of the seed corpus.
+//
 // Stall does not apply here. The fuzzing engine runs inputs in worker
 // processes and already supervises them: a worker that stops responding
 // is killed and its input recorded as a crasher. A watchdog in this
@@ -226,13 +234,48 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 		f.Logf("fuzztape: Machine.Name %q is not the fuzz target's name %q: Run saves to testdata/fuzz/%s, but this target reads testdata/fuzz/%s",
 			m.Name, f.Name(), m.Name, f.Name())
 	}
+	if tok := string(*replayFlag); tok != "" {
+		m.fuzzReplay(f, tok)
+		return
+	}
 	var targets fuzzTargets
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var r Result
+		// Deferred, because Fatalf ends the input with a Goexit.
+		defer func() {
+			if t.Failed() {
+				t.Logf("fuzztape: replay: %s", rerunReplay(f.Name(), 0, data, newReplayTrace(m.Ops, r.Records)))
+			}
+		}()
 		m.runTape(t, data, true, nil, &r, nil, nil, nil)
 		if line := targets.observe(r.targets); line != "" {
 			t.Logf("%s", line)
 		}
+	})
+}
+
+// fuzzReplay replays tok as the one input of the fuzz target f. Under
+// go test without -fuzz, f.Fuzz also runs the target's seed corpus;
+// every input other than the token's is skipped.
+func (m Machine[S]) fuzzReplay(f *testing.F, tok string) {
+	rt, err := parseReplayToken(tok)
+	if err != nil {
+		f.Fatal(err)
+	}
+	if err := rt.checkTest(f.Name()); err != nil {
+		f.Fatal(err)
+	}
+	if fl := flag.Lookup("test.fuzz"); fl != nil && fl.Value.String() != "" {
+		f.Fatal("fuzztape: -fuzztape.replay runs one input and cannot be combined with -fuzz")
+	}
+	f.Add(rt.data)
+	ran := false
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if ran || !bytes.Equal(data, rt.data) {
+			t.Skip("fuzztape: -fuzztape.replay runs only the token's input, once")
+		}
+		ran = true
+		m.replay(t, rt, nil)
 	})
 }
 

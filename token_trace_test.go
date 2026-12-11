@@ -7,6 +7,8 @@ import (
 	"hash/crc32"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -240,6 +242,90 @@ func TestReplayTokenOldFormats(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFuzzReplayToken checks that a failing Machine.Fuzz input logs a
+// replay command, and that the command reproduces the failure once the
+// saved input it came from is gone.
+func TestFuzzReplayToken(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go test subprocesses")
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name, s string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/fuzzreplay\n\ngo 1.26.0\n\nrequire github.com/tmc/fuzztape v0.5.0\n\nreplace github.com/tmc/fuzztape => "+wd+"\n")
+	write("f_test.go", `package f
+
+import (
+	"testing"
+
+	"github.com/tmc/fuzztape"
+)
+
+func FuzzCounter(f *testing.F) {
+	fuzztape.Machine[*int]{
+		Init: func(*fuzztape.T) *int { return new(int) },
+		Ops: []fuzztape.Op[*int]{
+			{Name: "inc", Apply: func(_ *fuzztape.T, n *int) { *n++ }},
+			{Name: "nop", Apply: func(*fuzztape.T, *int) {}},
+		},
+		Check: func(t *fuzztape.T, n *int) {
+			if *n == 2 {
+				t.Fatalf("planted: counter reached 2")
+			}
+		},
+	}.Fuzz(f)
+}
+`)
+	// A failing input, as go test -fuzz would have saved it.
+	write("testdata/fuzz/FuzzCounter/crash", "go test fuzz v1\n[]byte(\"\\x00\\x01\\x00\")\n")
+	goTest := func(args ...string) (string, error) {
+		cmd := exec.Command("go", append([]string{"test", "-count=1"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GOWORK=off")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	out, err := goTest("-run=^FuzzCounter$", ".")
+	if err == nil || !strings.Contains(out, "planted: counter reached 2") {
+		t.Fatalf("saved input did not fail:\n%s", out)
+	}
+	m := regexp.MustCompile(`fuzztape: replay: go test (\S+) -run '\^FuzzCounter\$' -fuzztape.replay=(ft1_[A-Za-z0-9_-]+)`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("no replay command logged:\n%s", out)
+	}
+	// With the saved input still present, the token's input is in the
+	// seed corpus twice, and must run once.
+	out, err = goTest("-v", "-run=^FuzzCounter$", m[1], "-fuzztape.replay="+m[2])
+	if err == nil || strings.Count(out, "fuzztape: replaying token") != 1 {
+		t.Fatalf("replay with the saved input present did not run the input exactly once:\n%s", out)
+	}
+	other := (Machine[int]{Init: func(*T) int { return 0 }, Ops: []Op[int]{{Name: "x", Apply: func(*T, int) {}}}}).EncodeReplayToken("FuzzOther", []byte{0})
+	if out, err := goTest("-run=^FuzzCounter$", m[1], "-fuzztape.replay="+other); err == nil || !strings.Contains(out, "replay token is for test FuzzOther, not FuzzCounter") {
+		t.Fatalf("token for another target did not fail with an identity error:\n%s", out)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "testdata")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := goTest("-run=^FuzzCounter$", m[1]); err != nil {
+		t.Fatalf("without the saved input the target fails anyway, so the replay proves nothing:\n%s", out)
+	}
+	out, err = goTest("-v", "-run=^FuzzCounter$", m[1], "-fuzztape.replay="+m[2])
+	if err == nil || !strings.Contains(out, "planted: counter reached 2") || !strings.Contains(out, "replay verified: selected the token's 3 ops") {
+		t.Fatalf("replay command did not reproduce the verified failure:\n%s", out)
 	}
 }
 
