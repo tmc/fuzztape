@@ -162,7 +162,7 @@ func casesToFailureIn[S any](m Machine[S], s *search, budget int) int {
 	}
 	failed := 0
 	hunt(s, budget, func(i int, data []byte) (map[string]float64, *choiceLog, bool, bool) {
-		log := &choiceLog{swarm: swarmFor(s, m.Ops)}
+		log := &choiceLog{swarm: swarmFor(s, m.Ops), reuse: reuseFor(s)}
 		r := m.exec1(data, nil, log)
 		if r.Failure != nil {
 			failed = i + 1

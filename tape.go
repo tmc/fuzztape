@@ -83,7 +83,7 @@ func (t *Tape) Byte() byte {
 	if t.log == nil {
 		return t.next()
 	}
-	if t.log.bias != nil {
+	if t.log.bias != nil && !t.log.copying(t) {
 		t.log.bias.rewriteCharByte(t)
 	}
 	off, was := t.begin()
@@ -127,6 +127,9 @@ func (t *Tape) Uint64() uint64 {
 	if t.log == nil {
 		return t.uint64()
 	}
+	if t.log.reuse != nil {
+		t.log.reuse.draw(t, uint64Choice, 0)
+	}
 	off, was := t.begin()
 	v := t.uint64()
 	t.end(off, was, uint64Choice, 0, v)
@@ -161,8 +164,11 @@ func (t *Tape) IntN(n int) int {
 	if t.log == nil {
 		return t.intN(n)
 	}
-	if t.log.bias != nil {
+	if t.log.bias != nil && !t.log.copying(t) {
 		t.log.bias.rewriteIntN(t, n)
+	}
+	if t.log.reuse != nil && n > 256 {
+		t.log.reuse.draw(t, intNChoice, uint64(n))
 	}
 	off, was := t.begin()
 	v := t.intN(n)
@@ -206,6 +212,9 @@ func (t *Tape) Bytes(max int) []byte {
 	n := lengths("Bytes", max)
 	if t.log == nil {
 		return t.bytes(n)
+	}
+	if t.log.reuse != nil {
+		t.log.reuse.draw(t, bytesChoice, uint64(max))
 	}
 	off, was := t.begin()
 	out := t.bytes(n)

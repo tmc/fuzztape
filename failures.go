@@ -104,8 +104,8 @@ func (fs *failures) more() bool {
 // Under Bubble the case needs a test to run in, and a failure under a test
 // cannot be taken back, so Run does not call again for a Bubble machine:
 // it stops at the first failure.
-func (m Machine[S]) again(t *testing.T, name string, data []byte, w *watchdog, fs *failures, sw *swarmState, bi *genBias) (r Result, log *choiceLog, novel bool) {
-	log = &choiceLog{swarm: sw, bias: bi}
+func (m Machine[S]) again(t *testing.T, name string, data []byte, w *watchdog, fs *failures, sw *swarmState, bi *genBias, ru *valueReuse) (r Result, log *choiceLog, novel bool) {
+	log = &choiceLog{swarm: sw, bias: bi, reuse: ru}
 	t.Run(name, func(t *testing.T) {
 		r = m.exec1(data, nil, log)
 		w.tick()

@@ -96,6 +96,11 @@ type choiceLog struct {
 	// biases value bytes in-place using standard Tape encodings. Always nil
 	// during Exec, Fuzz, Replay, and shrinking.
 	bias *genBias
+
+	// reuse, when non-nil during fresh random case generation in
+	// Machine.Run, copies earlier values over later ones in place.
+	// Always nil during Exec, Fuzz, Replay, and shrinking.
+	reuse *valueReuse
 }
 
 // begin starts recording a choice. It returns the choice's offset and

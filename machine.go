@@ -391,9 +391,10 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 		name := fmt.Sprintf("case%04d", i)
 		sw := swarmFor(s, m.Ops)
 		bi := biasFor(s)
+		ru := reuseFor(s)
 		var r Result
 		if len(fs.found) > 0 {
-			r, log, novel := m.again(t, name, d, w, &fs, sw, bi)
+			r, log, novel := m.again(t, name, d, w, &fs, sw, bi, ru)
 			if novel {
 				t.Logf("fuzztape: %s fails differently from the %d failure(s) before it", name, len(fs.found)-1)
 				m.reportFailureWith(t, uint64(seed), d, r.Failure, len(r.Records), w)
@@ -403,7 +404,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			}
 			return r.targets, log, r.Failure == nil, fs.more()
 		}
-		log := &choiceLog{swarm: sw, bias: bi}
+		log := &choiceLog{swarm: sw, bias: bi, reuse: ru}
 		var ok bool
 		if g != nil {
 			g.begin()

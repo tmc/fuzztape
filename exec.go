@@ -665,6 +665,9 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		}
 		op := &m.Ops[idx]
 		t.startSpanAt(op.Name, start)
+		if t.log != nil && t.log.reuse != nil {
+			t.log.reuse.op(t.Tape, op.Name)
+		}
 
 		e.mu.Lock()
 		e.result.Records = append(e.result.Records, Record{Name: op.Name, Outcome: Applied})

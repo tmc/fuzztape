@@ -74,8 +74,9 @@ const maxMutant = 4096
 // drawn value of the input over another of the same name or kind: what a
 // failure needing two ops to agree on a value requires, and random bytes
 // almost never supply. Splicing is reserved for guided machines because
-// it spends cases random inputs would otherwise get, and a machine whose
-// bugs random inputs find is found later for it.
+// it spends cases random inputs would otherwise get. Other machines get
+// the same agreement for free, from values a fresh input copies from
+// earlier in itself as it is drawn (see valueReuse).
 //
 // After the first quarter of the budget, three inputs in four are mutants
 // of the best input for
@@ -92,6 +93,7 @@ type search struct {
 	mut    *rand.Rand
 	swarm  *rand.Rand
 	bias   *rand.Rand
+	reuse  *rand.Rand
 	iters  int
 	n      int
 	turn   int
@@ -151,6 +153,7 @@ func newSearch(seed int64, iters int) *search {
 		mut:       rand.New(rand.NewSource(seed ^ 0x5eed7a26e7)),
 		swarm:     rand.New(rand.NewSource(seed ^ 0x57a2a11)),
 		bias:      rand.New(rand.NewSource(seed ^ 0x61a5b1a5)),
+		reuse:     rand.New(rand.NewSource(seed ^ 0x2e05e)),
 		iters:     iters,
 		maxOps:    64,
 		best:      make(map[string]scored),
@@ -322,8 +325,8 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 			s.recordOps(data, log)
 		}
 	}
-	if s.random && log != nil && (s.maxOps > 1 || s.spliceAlways) {
-		// A stateful machine splices no span in its first 6 random
+	if s.random && log != nil && s.splicing() {
+		// A guided machine splices no span in its first 6 random
 		// cases, then after one case in three, or one in two when the
 		// input holds a span of several high-entropy choices.
 		scheduleSplice := true
@@ -341,6 +344,13 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 			s.splices = spliceRounds
 		}
 	}
+}
+
+// splicing reports whether passing random inputs are followed by span
+// mutants: only once some input has reported a T.Target score. Before,
+// fresh inputs reuse their own values instead (see valueReuse).
+func (s *search) splicing() bool {
+	return s.spliceAlways || s.maxOps > 1 && len(s.labels) > 0
 }
 
 // adaptTapeLen estimates how many bytes a random tape needs to reach

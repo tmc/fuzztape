@@ -26,9 +26,9 @@ func TestPlainRunGolden(t *testing.T) {
 		m    func(h hash.Hash64) Machine[*int]
 		want uint64
 	}{
-		{"stateful", 12345, goldenStateful, 0xb7e6d089f2241706},
-		{"stateful2", 54321, goldenStateful, 0xac25620bce2a618f},
-		{"target", 12345, goldenTarget, 0x68f193e317cc655},
+		{"stateful", 12345, goldenStateful, 0xa7589afe91da8d09},
+		{"stateful2", 54321, goldenStateful, 0x917cbe1d7651aff4},
+		{"target", 12345, goldenTarget, 0xcc10f0aeee24df27},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

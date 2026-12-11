@@ -13,7 +13,10 @@ import (
 func TestSearchKeepsSeedStream(t *testing.T) {
 	m := dupRecord()
 	for _, seed := range []int64{1, 2, 42, -7} {
+		// Only a steered search splices (see search.splicing); this
+		// one splices as a steered one does, without the steering.
 		s := newSearch(seed, 200)
+		s.spliceAlways = true
 		mutants := 0
 		for range 200 {
 			got := s.next()
@@ -408,34 +411,36 @@ func TestNoSpliceRejectedOrStateless(t *testing.T) {
 		}
 	})
 	t.Run("rejected-stateful", func(t *testing.T) {
-		origWD, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chdir(t.TempDir()); err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = os.Chdir(origWD) }()
-		dups := 0
+		// A search that splices from the first case, as a steered one
+		// does, still makes no span mutant of a case where no op applied.
 		m := Machine[struct{}]{
-			Name:   "test_nosplice_rejected",
 			MaxOps: 10,
-			Health: Health{MaxRejected: -1, MaxRejectedOps: -1, MaxOverrun: -1, AllowUnapplied: []string{"reject"}},
 			Init:   func(*T) struct{} { return struct{}{} },
 			Ops: []Op[struct{}]{{
 				Name: "reject",
 				Apply: func(ft *T, _ struct{}) {
-					a, b := ft.Uint64(), ft.Uint64()
-					if a != 0 && a == b {
-						dups++
-					}
+					_, _ = ft.Uint64(), ft.Uint64()
 					ft.Rejectf("always rejected")
 				},
 			}},
 		}
-		m.Run(t, 100)
-		if dups > 0 {
-			t.Fatalf("rejected stateful cases saw %d spliced duplicate Uint64 pairs; want 0", dups)
+		s := newSearch(1, 100)
+		s.maxOps = m.MaxOps
+		s.spliceAlways = true
+		mutants := 0
+		hunt(s, 100, func(_ int, data []byte) (map[string]float64, *choiceLog, bool, bool) {
+			if !s.random {
+				mutants++
+			}
+			log := new(choiceLog)
+			r := m.exec1(data, nil, log)
+			if !r.hasApplied() {
+				log = nil
+			}
+			return r.targets, log, true, true
+		})
+		if mutants > 0 {
+			t.Fatalf("rejected stateful cases produced %d span mutants; want 0", mutants)
 		}
 	})
 }
