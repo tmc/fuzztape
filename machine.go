@@ -1204,11 +1204,25 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 			}))
 		}
 	}
-	return trim(shrinkBytes(data, &attempts, func(d []byte) bool { attempts++; return attempt(d, nil, nil) }, func(d []byte) []int {
-		attempts++
-		return splitsOf(d)
-	}))
+	// The byte passes repeat until a round changes nothing, so that
+	// shrinking their result again returns it unchanged. Each round
+	// that changes the input makes it shorter, or the same length with
+	// a lower byte, so the rounds end; bytesRounds bounds them anyway.
+	fails := func(d []byte) bool { attempts++; return attempt(d, nil, nil) }
+	splits := func(d []byte) []int { attempts++; return splitsOf(d) }
+	for range bytesRounds {
+		out := trim(shrinkBytes(data, &attempts, fails, splits))
+		if bytes.Equal(out, data) || stopped {
+			return out
+		}
+		data = out
+	}
+	return data
 }
+
+// bytesRounds bounds the rounds of byte passes the -fuzztape.shrink=bytes
+// shrinker makes. Each round has the attempt budgets of shrinkBytes.
+const bytesRounds = 20
 
 // shrinkFor bounds the wall-clock time of one shrink. Attempt budgets
 // bound the count, but a machine over real sockets or real time spends
