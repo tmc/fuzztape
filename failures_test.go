@@ -404,8 +404,13 @@ func TestRunReportsPanicGroupingAndSummary(t *testing.T) {
 			"fuzztape: 1 distinct failure signature(s) across",
 			"failures_test.go:",
 			"(apply)",
-			"shrunk: 1 ops  replay: go test -run '^TestRunReportsPanicGroupingAndSummary$' -fuzztape.replay=ft1_",
 		)
+		// Build flags such as -race or -tags come between "go test" and
+		// the package, so the replay command is matched around them.
+		reReplay := regexp.MustCompile(`shrunk: 1 ops  replay: go test (?:.* )?github\.com/tmc/fuzztape -run '\^TestRunReportsPanicGroupingAndSummary\$' -fuzztape\.replay=ft1_`)
+		if !reReplay.MatchString(out) {
+			t.Errorf("child output missing replay command matching %s; output:\n%s", reReplay, out)
+		}
 		// Verify hit count is >= 2.
 		reHits := regexp.MustCompile(`\[1\] (\d+) hits  failures_test\.go:\d+  \(apply\)`)
 		m := reHits.FindStringSubmatch(out)

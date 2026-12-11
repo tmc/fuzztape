@@ -15,7 +15,7 @@ Start small, prove the harness catches a real bug, and expand only after pass 1 
 2. **Pass 1 — minimal harness.** Pick one target, 2–3 ops, 1–2 invariants, `MaxOps: 12`–`20`, and `m.Run(t, 200)`.
 3. **Run baseline.** Run `go test -v -run '^Test...$'`. If it already fails, you may have found a real bug: replay the printed `-fuzztape.replay=ft1_...` token to confirm and report it before fixing.
 4. **Prove it can fail (mandatory).** Plant a small bug in the code under test (flip `<` to `<=`, drop a bounds check, skip an update) and re-run `go test -v -run '^Test...$'`. A green test you have never seen fail proves nothing.
-5. **Replay the token.** Copy the printed `go test -run '^Test...$' -fuzztape.replay=ft1_...` line and run it once to verify exact 1-case reproduction.
+5. **Replay the token.** Copy the printed `go test <pkg> -run '^Test...$' -fuzztape.replay=ft1_...` line and run it once to verify exact 1-case reproduction.
 6. **Revert and clean up.** Revert the planted bug, delete the throwaway `testdata/fuzz/<Name>/fuzztape-*` file saved from the planted bug, and re-run `go test -v -run '^Test...$'` to confirm green.
 7. **Stop and report.** Report the test file, ops, invariants, the planted bug caught, the replay command you ran, and the passing baseline.
 8. **Later passes (when asked or hunting deeper bugs).** Add one thing per pass: edge ops, error paths, `Bubble: true` + `sched.Scheduler` for concurrency, `faults` for I/O errors, `FuzzXxx(f *testing.F) { m.Fuzz(f) }`, or coverage-guided runs via `fuzztape test`.
@@ -122,7 +122,7 @@ fuzztape: shrunk 7 ops -> 2 ops
 fuzztape: op sequence (2 ops):
 	deposit(5)
 	withdraw
-fuzztape: replay: go test -run '^TestAccountMachine$' -fuzztape.replay=ft1_...
+fuzztape: replay: go test example.com/account -run '^TestAccountMachine$' -fuzztape.replay=ft1_...
 fuzztape: shrunk failing input to 4 bytes: ...
 fuzztape: saved failing input to testdata/fuzz/FuzzAccount/fuzztape-a1b2c3d4e5f6789
 fuzztape: draws (2 ops, ...):
@@ -133,7 +133,7 @@ fuzztape: draws (2 ops, ...):
 
 - **Exact 1-case replay (zero search, zero shrinking):**
   ```sh
-  go test -v -run '^TestAccountMachine$' -fuzztape.replay=ft1_...
+  go test -v example.com/account -run '^TestAccountMachine$' -fuzztape.replay=ft1_...
   ```
 - **Rerun the search with a seed:**
   - `-fuzztape.seed=<int>` pins the PRNG seed printed on the `fuzztape: seed ...` line.

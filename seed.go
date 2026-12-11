@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"os"
-	"regexp"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 )
@@ -73,15 +71,14 @@ func (v *seedValue) seed(name string) int64 {
 	return time.Now().UnixNano()
 }
 
-// rerun returns the go test command line that reruns the top-level test
-// of the test named name with seed, or outside a test binary the command
-// that reruns this program with it.
+// rerun returns the go test command line that reruns name (preserving user
+// subtests, package import path, and recorded build flags) with seed, or
+// outside a test binary the command that reruns this program with it.
 func rerun(name string, seed int64) string {
 	if !testing.Testing() {
 		return fmt.Sprintf("FUZZTAPE_SEED=%d %s", seed, os.Args[0])
 	}
-	top, _, _ := strings.Cut(name, "/")
-	return fmt.Sprintf("go test -run '^%s$' -fuzztape.seed=%d", regexp.QuoteMeta(top), seed)
+	return formatGoTestCommand(name, fmt.Sprintf("-fuzztape.seed=%d", seed))
 }
 
 // subtestsFlag is the -fuzztape.subtests setting.

@@ -160,7 +160,7 @@ func TestGuidedComparisons(t *testing.T) {
 	overlay := cmpOverlay(t)
 	bin := buildGuidetest(t, "-overlay="+overlay, "-gcflags="+guidetest+"/...=-d=libfuzzer")
 	out, ok := runGuidetest(t, bin, t.TempDir(), "TestMagic")
-	if ok || !strings.Contains(out, ", comparisons) (rerun: fuzztape test -run '^TestMagic$' -fuzztape.seed=1)") || !strings.Contains(out, "back door open") {
+	if ok || !strings.Contains(out, ", comparisons) (rerun: fuzztape test github.com/tmc/fuzztape/internal/guidetest -run '^TestMagic$' -fuzztape.seed=1)") || !strings.Contains(out, "back door open") {
 		t.Fatalf("guided child with comparisons did not find the magic value in 500 cases; output:\n%s", out)
 	}
 }

@@ -120,7 +120,7 @@ func TestGuidedRunLogs(t *testing.T) {
 		t.Fatalf("child failed:\n%s", out)
 	}
 	for _, want := range []string{
-		`fuzztape: seed 7, guided \(sancov 64 edges, go[^)]*\) \(rerun: go test -gcflags='example\.com/m/\.\.\.=-d=libfuzzer' -run '\^TestGuidedRunLogs\$' -fuzztape\.seed=7\)`,
+		`fuzztape: seed 7, guided \(sancov 64 edges, go[^)]*\) \(rerun: go test -gcflags='example\.com/m/\.\.\.=-d=libfuzzer' (?:.* )?github\.com/tmc/fuzztape -run '\^TestGuidedRunLogs\$' -fuzztape\.seed=7\)`,
 		`fuzztape: guidance: [1-9][0-9]* of 300 passing cases \([0-9.]+%\) kept for reaching new code; [1-9][0-9]* of 64 edges seen, 0 masked as flaky \(0\.0%\)`,
 	} {
 		if !regexp.MustCompile(want).MatchString(out) {
@@ -232,7 +232,9 @@ func TestGuideCoverFallback(t *testing.T) {
 	if g.admitted != 1 || len(g.corpus) != 1 || g.corpus[0].data[0] != 2 {
 		t.Errorf("admitted %d cases, corpus %v; want only the one that raised coverage", g.admitted, g.corpus)
 	}
-	if !strings.HasPrefix(g.String(), "-cover, ") || !strings.Contains(g.rerun("TestX", 3), "go test -cover -run") {
+	// Build flags such as -race or -tags follow -cover.
+	rerunRE := regexp.MustCompile(`^go test -cover (?:.* )?github\.com/tmc/fuzztape -run `)
+	if !strings.HasPrefix(g.String(), "-cover, ") || !rerunRE.MatchString(g.rerun("TestX", 3)) {
 		t.Errorf("guide %q, rerun %q; want both to name -cover", g, g.rerun("TestX", 3))
 	}
 }

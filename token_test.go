@@ -54,8 +54,10 @@ func TestReplayTokenRoundTrip(t *testing.T) {
 			}
 		})
 	}
-	if got, want := rerunReplay("TestFoo/sub", 7, []byte{1}), "go test -run '^TestFoo$' "+formatReplayFlag(7, []byte{1}); got != want {
-		t.Errorf("rerunReplay = %q, want %q", got, want)
+	got := rerunReplay("TestFoo/sub", 7, []byte{1})
+	wantTok := encodeReplayTokenFor("TestFoo/sub", 7, []byte{1})
+	if !strings.Contains(got, "-run '^TestFoo$/^sub$'") || !strings.Contains(got, "-fuzztape.replay="+wantTok) {
+		t.Errorf("rerunReplay = %q, want -run '^TestFoo$/^sub$' and -fuzztape.replay=%s", got, wantTok)
 	}
 }
 
@@ -101,7 +103,7 @@ func TestReplayTokenCorruption(t *testing.T) {
 		{"flipped_crc", flipByte(len(rawValid) - 1), "checksum"},
 		{"unsupported_version_2", buildRawToken(2, 0, 1, 2, []byte{1, 2}), "version"},
 		{"unsupported_version_0", buildRawToken(0, 0, 1, 2, []byte{1, 2}), "version"},
-		{"reserved_flag_bit", buildRawToken(1, replayFlagTestNameHash, 1, 2, []byte{1, 2}), "flags"},
+		{"truncated_test_name_flag", buildRawToken(1, replayFlagTestName, 1, 99, []byte{1, 2}), "test name length"},
 		{"unknown_flag_bit", buildRawToken(1, 0x80, 1, 2, []byte{1, 2}), "flags"},
 		{"data_len_too_large", buildRawToken(1, 0, 1, 5, []byte{1, 2}), "length mismatch"},
 		{"data_len_trailing_bytes", buildRawToken(1, 0, 1, 1, []byte{1, 2, 3}), "length mismatch"},

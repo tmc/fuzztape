@@ -66,18 +66,20 @@ func TestSeedValue(t *testing.T) {
 
 func TestRerun(t *testing.T) {
 	tests := []struct {
-		name string
-		seed int64
-		want string
+		name    string
+		seed    int64
+		wantRun string
+		wantFlg string
 	}{
-		{"TestA", 5, "go test -run '^TestA$' -fuzztape.seed=5"},
-		{"TestA/sub/case", -3, "go test -run '^TestA$' -fuzztape.seed=-3"},
-		{"TestA#01", 0, "go test -run '^TestA#01$' -fuzztape.seed=0"},
-		{"TestA.x+", 1, `go test -run '^TestA\.x\+$' -fuzztape.seed=1`},
+		{"TestA", 5, `'^TestA$'`, "-fuzztape.seed=5"},
+		{"TestA/sub/case0003", -3, `'^TestA$/^sub$'`, "-fuzztape.seed=-3"},
+		{"TestA#01", 0, `'^TestA#01$'`, "-fuzztape.seed=0"},
+		{"TestA.x+", 1, `'^TestA\.x\+$'`, "-fuzztape.seed=1"},
 	}
 	for _, tt := range tests {
-		if got := rerun(tt.name, tt.seed); got != tt.want {
-			t.Errorf("rerun(%q, %d) = %q, want %q", tt.name, tt.seed, got, tt.want)
+		got := rerun(tt.name, tt.seed)
+		if !strings.Contains(got, "github.com/tmc/fuzztape") || !strings.Contains(got, "-run "+tt.wantRun) || !strings.HasSuffix(got, " "+tt.wantFlg) {
+			t.Errorf("rerun(%q, %d) = %q, want pkg + -run %s + %s", tt.name, tt.seed, got, tt.wantRun, tt.wantFlg)
 		}
 	}
 }
@@ -103,7 +105,7 @@ func TestSeedRuns(t *testing.T) {
 		seedMachine.Run(t, 1000)
 		return
 	}
-	seedRE := regexp.MustCompile(`fuzztape: seed (-?\d+) \(rerun: go test -run '\^TestSeedRuns\$' -fuzztape.seed=(-?\d+)\)`)
+	seedRE := regexp.MustCompile(`fuzztape: seed (-?\d+) \(rerun: go test [^\n]*-run '\^TestSeedRuns\$' -fuzztape.seed=(-?\d+)\)`)
 	caseRE := regexp.MustCompile(`--- FAIL: TestSeedRuns/(case\d+)`)
 	run := func(args ...string) (seed int64, failed string) {
 		t.Helper()
