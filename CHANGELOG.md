@@ -1,5 +1,475 @@
 # Changelog
 
+## v0.5.0 (2026-12-10)
+
+### Upgrading from v0.4.0
+
+Every behavior change an existing v0.4.0 user may notice:
+
+  - **Health checks are on by default.** After every passing Machine.Run
+    of at least 20 random cases (Health.MinCases), Run now fails if too
+    many cases were rejected (default MaxRejected 0.5), too many op
+    selections called Rejectf (default MaxRejectedOps 0.9), too many
+    cases overran during Init or the first op (default MaxOverrun 0.2),
+    or any op never applied. A machine that used to pass by testing
+    almost nothing will now fail. Loosen individual checks or switch
+    them all off with the existing Machine.Health fields:
+
+    ```go
+    // Loosen specific checks:
+    Health: fuzztape.Health{
+        MaxRejected:    0.8,
+        AllowUnapplied: []string{"drain"},
+    },
+
+    // Switch all health checks off:
+    Health: fuzztape.Health{
+        MaxRejected:    -1,
+        MaxRejectedOps: -1,
+        MaxOverrun:     -1,
+        AllowUnapplied: []string{"*"},
+    },
+    ```
+
+  - **Machine.Name defaults to the test name.** A failing Machine.Run
+    with an empty Name now saves its shrunk input under
+    testdata/fuzz/<escaped-test-name>/ (with '/', '%', '#' and
+    Windows-reserved characters escaped as %XX, and #2, #3 for
+    subsequent unnamed Runs in the same test) and replays it on the
+    next run. In v0.4.0 an empty Name saved nothing. Set Name to a
+    fuzz target's name to share a corpus with go test -fuzz.
+
+  - **Choice-level shrinking is the default.** Failing inputs now
+    shrink by editing decoded choices (ops, integers, lengths, spans)
+    before falling back to byte passes. Pass -fuzztape.shrink=bytes
+    to use the v0.4.0 byte-only shrinker.
+
+  - **Seeds come from the clock.** Machine.Run seeds its random cases
+    from the clock and logs a rerun command. Pass `-fuzztape.seed=<n>`
+    to replay a specific numeric seed, or `-fuzztape.seed=name` to
+    derive a deterministic seed from the test name (for reproducible
+    CI gates).
+
+  - **go test -short scales random cases.** When a Machine.Run asks for
+    more than 50 random cases under `go test -short`, it runs
+    max(iters/5, 20, Health.MinCases) random cases and logs the
+    reduction. Every saved corpus input is still replayed.
+
+  - **cmd/fuzztape CLI changes.** `fuzztape matrix` now emits package
+    patterns (such as `.`, `./corpus`) in its JSON `pkg` field rather
+    than full module import paths, and `fuzztape run` rejects any
+    `-time` value that is not positive (exiting with status 2).
+
+  - **fuzztape test guides Machine.Run, comparisons included, by
+    default.** On Go 1.26 and 1.27, `fuzztape test` builds with edge
+    counters and the comparison overlay, and Run guides its search by
+    both. There is no flag to turn comparison guidance off; run go test
+    directly for a build without it. A guided seed names the same cases
+    only for the same build. With any other Go version, `fuzztape test`
+    prints "fuzztape: no guidance: ..." and runs go test unguided; it
+    never fails the build.
+
+  - **Saved failing inputs from v0.4.0 may replay to different values.**
+    Zero-centered IntRange shrinking, equal-choice fixed-width integer
+    decoding, and per-character string spans change how some byte
+    sequences decode.
+
+  - **Machine.Run reports only failing cases in caseNNNN subtests.**
+    A passing random case no longer runs in a subtest of its own, so
+    go test -v prints a few lines where it printed about a thousand,
+    and a -test.run pattern naming a passing caseNNNN matches nothing.
+    Pass -fuzztape.subtests to run every case in a subtest. An op that
+    calls FailNow, SkipNow or runtime.Goexit on the test's own
+    *testing.T now ends the test rather than a subtest.
+
+  - **A negative Op.Weight is an error.** It is reported when the
+    machine is validated; v0.4.0 counted it as 1.
+
+  - **Result has unexported fields.** Result gained unexported fields,
+    so an unkeyed composite literal of Result no longer compiles, and
+    go-cmp needs cmpopts.IgnoreUnexported(fuzztape.Result{}) to compare
+    two Results.
+
+### Deprecated
+
+  - Machine.Trace and Machine.Splits, deprecated in v0.4.0, remain in
+    v0.5.0, although v0.4.0 said they would be removed in it. They will
+    be removed in v0.6.0. Use Machine.Exec.
+
+### Changes
+
+  - **Replay tokens.** A failing Machine.Run prints a rerun command with
+    -fuzztape.replay=ft1_..., a self-contained token holding the seed and
+    the shrunk input, checked by CRC-32C. With the flag, Run executes
+    exactly that one case: no search, no shrinking, no corpus writes. A
+    corrupt token or one from an unknown version fails at once.
+
+  - **Shorter shrinks and a clearer failure report.** After the shrinker
+    converges, a new pass deletes one span and raises another integer
+    choice in the same step, which escapes minima such as three Add(1)
+    ops where deleting any one breaks a threshold. The report now prints
+    the shrunk op sequence first, with a "shrunk N ops -> M ops" header,
+    then the replay command, then the raw bytes and draws; it no longer
+    prints the unshrunk sequence.
+
+  - **Search changes.** These change what a given -fuzztape.seed draws,
+    but not how saved inputs replay or shrink:
+      - A Machine that reports T.Target scores also mutates the suffix
+        after the op that last raised its best score.
+      - A guided Run of fewer than 500 cases takes no inputs from the
+        guide in its first half and only comparison mutants after it.
+      - Until some input has scored with T.Target, a stateful Machine no
+        longer splices passing inputs. Instead half its fresh inputs
+        copy an earlier op's arguments, or an earlier draw of the same
+        kind and bound, over a later one.
+
+  - **State in failure reports.** The final replay of a shrunk failure
+    prints each op with the state after it, formatted with %v, so a
+    String method on the state controls what is shown. Search and
+    shrinking format nothing.
+
+  - **Failures grouped by panic type.** A panic now counts as a
+    different failure from one of another type at the same site. With
+    -fuzztape.failures=all the summary is one line per failure: hits,
+    file:line, phase, shrunk op count and replay token.
+
+  - **One rule for settings.** Every setting is a -fuzztape.name flag
+    in a go test binary: seed, failures, subtests, shrink and replay.
+    A program that runs its tests through testing.Main has no fuzztape
+    flags and reads FUZZTAPE_SEED, FUZZTAPE_FAILURES, FUZZTAPE_SUBTESTS,
+    FUZZTAPE_SHRINK and FUZZTAPE_REPLAY instead. A malformed value fails
+    the first Run.
+
+  - **Agent skill.** skills/fuzztape/SKILL.md describes how a coding agent
+    should write and debug fuzztape tests.
+
+  - Machine.Run is coverage-guided when the test binary is compiled with
+    -gcflags=<module>/...=-d=libfuzzer: it keeps each passing case that
+    reached a new edge and mutates it. There is no option; a plain build
+    has no counters and draws exactly the cases it did before. The seed
+    line says "guided" and its rerun command carries the gcflags; a
+    census reports cases kept, edges seen and edges masked as flaky.
+    Counters are read on go1.26 and go1.27 only, a ceiling the build
+    enforces; past it, a -cover build is guided by testing.Coverage.
+    Run logs why it is unguided when the build asked for -d=libfuzzer
+    and got no counters (inlined code), when fuzztape itself is
+    instrumented, or when another guided Run holds the counters.
+
+  - With the -overlay that `fuzztape test` writes for
+    internal/fuzz/trace.go, a guided Run also records the operands of
+    the comparisons instrumented code makes and rewrites the choices
+    that decoded to one operand into the other (cmp-to-choice, after
+    REDQUEEN). The overlay is written only for a trace.go whose content
+    fuzztape knows, and not for a GOROOT in the module cache, where the
+    go command refuses overlays; `fuzztape test` says why when it skips
+    it. Comparison mutants are bounded so they cannot crowd out the
+    rest of the search: they are at most one in four of the inputs the
+    guide supplies; a comparison yields mutants once per Run (a
+    constant comparison by site and constant, any other by site and
+    both operands); and the set of comparisons tried is forgotten at
+    65,536.
+
+  - `fuzztape test [go test flags] [packages]` runs go test built for
+    guidance: -gcflags=<module>/...=-d=libfuzzer, which leaves the
+    standard library and fuzztape uninstrumented, plus the comparison
+    overlay where the toolchain allows one. Past the Go 1.27 ceiling it
+    says it is running unguided and does so.
+    In a go.work workspace it instruments every workspace module.
+
+  - The health check counts only the cases Run drew itself, not the
+    inputs coverage guidance derived from earlier ones. A guide-derived
+    input repeats its parent's op selections, so a guided run that
+    served many of them could fail a healthy machine with "op never
+    selected".
+
+  - Random search: Machine.Run draws a random subset of ops for some
+    cases (swarm testing), ramping that share up on stateful machines
+    as a run goes on; sizes random tapes so most cases reach MaxOps;
+    mutates whole ops (delete, duplicate, swap, move, splice) as well as
+    bytes, concentrating edits near the op of the last T.Target
+    improvement; splices spans nearer each other on long tapes; and at
+    generation time clusters wide integers around small values and
+    biases strings toward low-entropy and small-alphabet values.
+    Neither bias touches the draw that selects an op, so on a machine
+    with more than 256 units of op weight the swarm's selection stands.
+
+  - Shrinking adds choice passes: deletion of a range of choices
+    outside any span, shifts of same-bound, coupled same-sign and
+    cross-bound choices, redistribution across bounds, and a probe of
+    small values for predicates that are not monotonic. The byte
+    fallback deletes ops again after lowering bytes, so a lowered byte
+    that splits one failing op in two no longer leaves a passing op in
+    front of it.
+
+  - T.RecordArgs(args) sets the text Exec reports in the current op's
+    Record.Args, so an op built with OpOver, whose argument comes from
+    the state, can name what it did. NewRecordedOp now uses it.
+
+  - Machine.OnFailure, if set, is called by Run with each shrunk failing
+    input and the Result of executing it, after the input is saved. It
+    is where a test turns a failure into a regression test (with the
+    repro package) or a replayable script.
+
+  - Tape.Span(name, fn) groups the tape choices drawn during fn under
+    label name and records the span's starting byte offset for
+    shrinking, so hand-written Gen functions and single-op nested loops
+    can shrink by deleting whole unnecessary steps. Because T embeds
+    *Tape, t.Span works on *T as well.
+
+  - Search and shrinking: random inputs grow long enough for a Machine
+    to reach MaxOps; values drawn earlier in a case are sometimes reused
+    by later ops; targeted search mutates one recorded choice at a time
+    and keeps only the consumed part of the best input; spans are not
+    spliced into rejected or single-op cases; and the choice shrinker
+    shifts a window of related choices together. Bugs that need a value
+    to repeat, or a long run of ops, are found in far fewer cases.
+
+  - IntRange(lo, hi) now shrinks toward 0 when lo <= 0 <= hi and toward
+    the bound nearer 0 otherwise; Int8..Int64 and Uint8..Uint64 draw
+    two choices on every branch with direct values first so failures
+    like x > 100 shrink to 101 rather than MaxInt.
+
+  - StringASCII and StringUTF8 open a span around each character so the
+    choice shrinker can delete individual characters without misaligning
+    later draws.
+
+  - Machine.Run runs a passing random case without a caseNNNN subtest
+    of its own, so go test -v on a passing 500-case Run prints a few
+    lines rather than about a thousand. A failing case is still
+    reported in a caseNNNN subtest, where the input runs once more so
+    the report keeps each Errorf's file:line, the case's Logf lines and
+    a panic's stack. -fuzztape.subtests runs every case in a subtest,
+    as does a -test.run pattern containing '/'. An op that calls
+    FailNow, SkipNow or runtime.Goexit on the test's own *testing.T now
+    ends the test rather than a subtest, and Run fails it with a
+    message saying so. T.Name in such a case is the test's name.
+
+  - The draws report of a shrunk failing input prints the source line
+    of each draw after its file:line, and lists under "notes:" the
+    lines the input logged with T.Logf, which the shrunk input's own
+    execution used to discard.
+
+  - A failing Machine.Run with no Name saves its input under
+    testdata/fuzz/ and the test's name, with '/', '%', '#' and the
+    characters some file systems reject written as %XX, so
+    TestX/sub saves under testdata/fuzz/TestX%2Fsub, and replays it on
+    the next run. A second Run in the same test with no Name uses
+    TestX#2, a third TestX#3. It used to save nothing.
+
+  - Machine.Fuzz logs a Machine.Name that is not the fuzz target's
+    name: go test keeps the target's corpus under its own name, so the
+    target and Machine.Run then use different corpora.
+
+  - Under go test -short, Machine.Run runs a fifth of its random cases
+    when it would run more than 50, but no fewer than 20 or
+    Health.MinCases, and logs that it did. Saved inputs are all still
+    replayed.
+
+  - Under go test -artifacts, Machine.Run writes each failing input it
+    saves, and its draws report, to the test's artifact directory as
+    <hash>.tape.bin and <hash>.draws.txt.
+
+  - While a runtime/trace is recorded, as under go test -trace, each
+    applied op runs in a trace region named fuzztape.op/<Name>, each
+    Check in fuzztape.check, and each sched release in
+    sched.release/<label>.
+
+  - The op sequence a failing input logs, and its draws report, show a
+    NewRecordedOp op with its argument, as add(3).
+
+  - A negative Op.Weight is an error, reported when the machine is
+    validated; it used to count as 1. Pick with no options panics with
+    "fuzztape: Pick called with no options".
+
+  - A shrunk input ends at the last byte its op sequence read. Byte
+    shrinking could leave bytes behind that no choice read.
+
+  - sched.Explore runs a fixed goroutine workload under every ordering
+    of its dependent operations, using dynamic partial-order reduction
+    to skip orderings that only swap independent ones, and
+    Scheduler.YieldAt labels the operation that follows a yield for
+    Explore's dependency function. A schedule that fails ends the
+    test, and one still releasing goroutines after 10,000 steps fails.
+
+  - The cleanup sched.New registers releases the goroutines still
+    parked in the order they started, without reading the tape. It used
+    to pick them from whatever bytes the input had left, which recorded
+    scheduling choices after the sequence had ended.
+
+  - linear.Op.Expect names the result a pending operation would have
+    returned had it taken effect, for an operation whose legal result
+    is not the zero value, such as a withdrawal that returns true.
+
+  - linear.Check no longer lists a pending operation that it placed as
+    having had no effect in the order it returns.
+
+  - linear's search gives up after 1,000,000 steps rather than running
+    for the life of the test. linear.Check panics then, as it does for
+    a history of more than 64 operations, and linear.Assert logs that
+    the history is undecided and passes.
+
+  - model.Op and model.OpFunc give each op its own failure format, so
+    under -fuzztape.failures=all mismatches in two ops are two
+    failures, not one.
+
+  - budget.Ledger.Check reports leaks and unmatched releases as
+    separate errors, so -fuzztape.failures=all counts them as two
+    failures. budget.Alloc's ceiling saturates rather than wrapping
+    when perInputByte or overhead is very large.
+
+  - fuzztape matrix prints each pkg as a package pattern relative to
+    its directory argument, such as "./corpus", where it printed the
+    directory, "corpus" or "<dir>/corpus". CI workflows that rewrote
+    the field can use it as is. fuzztape run rejects a -time that is
+    not positive before running anything.
+
+  - T.Target guides Machine.Run by stepping the integers the best input
+    decodes to, by powers of two up and down, as well as by editing its
+    bytes, after Hypothesis's and Hegel's target optimizer. Byte edits
+    break the tape's variable-length integer encodings, so guidance
+    toward one value among many rarely reached it: a test scoring
+    closeness to one value in 2^30 now fails within 1000 cases at
+    every one of 40 seeds, where it failed within 5000 at none.
+
+  - Once a machine has reported a T.Target score, Machine.Run follows
+    each random case that passes with a span mutant of it: the input
+    with the arguments of one op copied over those of another op of
+    the same name, or one drawn value over another of the same kind
+    and bound, after Hegel's span mutation. This reaches failures that
+    need two ops to agree on a value, which random inputs never
+    repeat. Steering a machine whose ops take no arguments draws a
+    different mutation stream than before, so which seeds find a given
+    bug moves. A mutant depends on what the case before it decoded
+    to, so for such a
+    machine a seed reproduces Run's cases only if the machine decodes
+    an input the same way every time, and a -test.run pattern that
+    selects one case no longer selects the input it had. A machine
+    that never calls Target gets the same random stream as before.
+
+  - A shrunk input must fail as reliably as the input it came from: on
+    each of four replays if the input failed on each of four, and on
+    one of four if the input also passed. A failure that reproduces
+    every time is no longer traded for a smaller one that reproduces
+    only sometimes. A deterministic machine now pays four replays at
+    each end of a shrink rather than one.
+
+  - When a shrunk input does not fail as reliably as the input it came
+    from, shrinking tries the last three smaller inputs it kept on the
+    way, newest first, and reports the first that does, rather than the
+    original input.
+
+  - Shrinking keeps time before the test's -timeout deadline for the
+    replays that confirm its result and for the draws report, and does
+    not start an execution that might not finish before the deadline.
+    The failing input is saved before the draws report runs.
+
+  - Shrinking keeps the failure the case that found the input reported,
+    rather than the failure of its first replay. A replay that failed
+    differently, as a nondeterministic machine's can, set the identity
+    to another bug, which was then shrunk and saved as this one.
+
+  - Shrinking a Bubble machine, and the draws report of its shrunk
+    input, run each execution in a bubble directly rather than in a
+    subtest. Under go test -failfast every subtest after the first
+    failure was skipped, so the failure looked as if it did not
+    reproduce, was saved unshrunk, and its draws showed no ops.
+
+  - go test -fuzztape.failures=all makes Machine.Run keep searching
+    after its first failure and report, shrink, and save each failure
+    of a different kind (another reporting site, format string,
+    phase, or panic type), so a common bug does not hide a rarer one. Failures of a
+    kind already found are counted, not reported again, and the search
+    stops halfway to the test's deadline. The default is still to stop
+    at the first failure, as Hegel does. A Bubble machine, or any
+    machine under go test -failfast, stops at its first failure either
+    way.
+
+  - Machine.Run stops a run early once its rejected or overrun ratio
+    has failed the health check: when the remaining cases could not
+    bring it back under the limit, or when a Hoeffding bound puts the
+    chance that a healthy machine shows that ratio under one in a
+    million. A machine that rejects every case fails after 42 of 1000
+    cases rather than after all 1000. It never stops before 20 cases.
+
+  - Machine.Run logs its seed with the go test command that reruns it:
+    "fuzztape: seed N (rerun: go test -run '^TestX$' -fuzztape.seed=N)".
+    -fuzztape.seed=name derives the seed from the test's name, so a test
+    draws the same inputs on every run, for deterministic PR gates.
+    The default is still a fresh seed per run, also spelled
+    -fuzztape.seed=random: in Go most repositories run no continuous
+    -fuzz job, so repeated go test and CI runs are where Run explores.
+    -fuzztape.seed=0 now means seed 0 rather than "derive one".
+
+  - Machine.Run confirms a failure before shrinking it and before
+    saving it, as Hegel does. It replays the failing input up to four
+    times to learn how it fails; if no replay fails, Run logs that and
+    saves the input unshrunk.
+    Shrinking used to accept any failure in that case, and so could
+    report an unrelated bug. The shrunk input is replayed up to four
+    times as well, and if it never fails the same way Run saves the
+    original input instead. A deterministic machine pays one replay at
+    each end. An input Run could not shrink is logged as "failing
+    input, not shrunk".
+
+  - Machine.Run shrinks a failing input by editing the choices it
+    decodes to (op selections, integers, lengths, bytes), then runs the
+    byte passes as a fallback. On fuzztape's benchmark of planted bugs
+    it reaches the known minimum in 110 of 110 shrinks, against 24 for
+    the byte passes alone, in fewer attempts overall (8,217 against
+    11,009) though more on some cases. A single shrink can make up to
+    980 attempts where the byte passes made about 380.
+    -fuzztape.shrink=bytes shrinks with the byte passes alone.
+
+  - Machine.Run checks the health of a passing run, after Hypothesis's
+    health checks. It fails when more than half of its random cases
+    applied no op (every selected op rejected, or no op's When held),
+    when more than 90% of all op selections were rejected, when more
+    than a fifth of its cases ran out of input during Init or the first
+    op, or when some op never applied. The checks need 20 random cases;
+    a shorter run logs that it skipped them. Machine.Health sets the
+    thresholds, that minimum, and the ops allowed never to apply. Run
+    also logs the census of its cases. A machine that relied on an op
+    never running must now name it in Health.AllowUnapplied. Cases a
+    -test.run pattern skips are not counted, so -test.run 'TestX/seed/'
+    replays only the seeds without failing the checks.
+
+  - Shrinking stops after five minutes, or halfway to the test's
+    -timeout deadline if that is sooner, and reports the smallest
+    failing input found by then. A machine over real sockets or real
+    time could shrink past go test's -timeout, which killed the test
+    before it printed or saved the failing input.
+
+  - faults.ReadWriter.FailReadAfter fails a read after a chosen number of bytes. FailRead fails the first
+    read, which in a protocol that reads a preamble first (an HTTP
+    upgrade, a TLS handshake) is the preamble, never the reply to a
+    request the peer has already acted on. Once it fires, the error is sticky:
+    every later Read of the ReadWriter returns it, as after a
+    reset, until Reset or another FailReadAfter. A one-shot error hung
+    net/http clients: bufio.Reader.ReadLine drops an error that arrives
+    with part of a line, and the next Read waited on the open connection.
+
+### Known costs
+
+  - Comparison guidance slows a guided Run on code whose comparisons it
+    cannot use: on fuzztape's computed-arithmetic control, about 1.5
+    times the wall time of a Run guided by edges alone (1.15 to 1.7
+    times across runs; the ratio moves with machine load).
+  - With comparison guidance bounded, finding a magic value takes 1.3
+    to 4 times as many cases as it did with an unbounded queue, the
+    price of leaving most cases to the rest of the search, which a
+    stateful machine needs.
+  - A comparison is marked tried the first time a Run sees it, even if
+    no choice in that input matched it, so a magic constant first
+    compared on an unsuitable input is not used again in that Run. On
+    fuzztape's fixed-width uint32 magic target, comparison guidance
+    finds the value on 10 of 20 seeds, where an unbounded queue found
+    it on 19.
+  - Guidance stops at Go 1.27: past it `fuzztape test` runs unguided
+    until a release reads the new toolchain's counters.
+  - A guided seed reproduces its cases only for the same build, and
+    instrumenting Machine's generic code in the user's package means an
+    engine change can move which seeds find a bug.
+
 ## v0.4.0 (2026-11-28)
 
 Deprecated:
