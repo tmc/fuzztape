@@ -243,7 +243,7 @@ func TestLedgerDistinctFailures(t *testing.T) {
 	if !strings.Contains(s, "resources outstanding at end of sequence") || !strings.Contains(s, "released without acquiring") {
 		t.Fatalf("expected both leak and unmatched release failures in output:\n%s", s)
 	}
-	if !strings.Contains(s, "2 distinct failure(s)") {
+	if !strings.Contains(s, "2 distinct failure signature(s)") {
 		t.Fatalf("the leak and the unmatched release were not counted as distinct:\n%s", s)
 	}
 }

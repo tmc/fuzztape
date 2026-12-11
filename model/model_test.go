@@ -264,7 +264,7 @@ func TestOpDistinctFailures(t *testing.T) {
 	if !strings.Contains(s, "model: alpha%s(") || !strings.Contains(s, "model: beta(") {
 		t.Fatalf("expected both distinct op failures in output:\n%s", s)
 	}
-	if !strings.Contains(s, "2 distinct failure(s)") {
+	if !strings.Contains(s, "2 distinct failure signature(s)") {
 		t.Fatalf("the two ops' failures were not counted as distinct:\n%s", s)
 	}
 }

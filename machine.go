@@ -394,10 +394,11 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 		ru := reuseFor(s)
 		var r Result
 		if len(fs.found) > 0 {
-			r, log, novel := m.again(t, name, d, w, &fs, sw, bi, ru)
+			r, log, idx, novel := m.again(t, name, d, w, &fs, sw, bi, ru)
 			if novel {
 				t.Logf("fuzztape: %s fails differently from the %d failure(s) before it", name, len(fs.found)-1)
-				m.reportFailureWith(t, uint64(seed), d, r.Failure, len(r.Records), w)
+				shrunkOps, replayCmd := m.reportFailureWith(t, uint64(seed), d, r.Failure, len(r.Records), w)
+				fs.recordReport(idx, shrunkOps, replayCmd)
 			}
 			if r.Failure == nil && !r.hasApplied() {
 				log = nil
@@ -444,8 +445,9 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			}
 			return r.targets, log, true, !h.stop(m.Health, iters)
 		}
-		fs.add(t, r.Failure)
-		m.reportFailureWith(t, uint64(seed), d, r.Failure, len(r.Records), w)
+		idx, _ := fs.add(t, r.Failure)
+		shrunkOps, replayCmd := m.reportFailureWith(t, uint64(seed), d, r.Failure, len(r.Records), w)
+		fs.recordReport(idx, shrunkOps, replayCmd)
 		return nil, log, false, failuresFlag.all && !m.Bubble && !failFast() && fs.more()
 	})
 	if len(s.labels) > 0 {
@@ -455,8 +457,8 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 		t.Log(g.census())
 	}
 	if len(fs.found) > 0 {
-		if len(fs.found) > 1 || fs.dups > 0 {
-			t.Logf("fuzztape: %d distinct failure(s), each shrunk above; %d more case(s) failed as an earlier one did", len(fs.found), fs.dups)
+		if len(fs.found) > 1 || fs.dups > 0 || (failuresFlag.all && !m.Bubble && !failFast()) {
+			t.Log(fs.summary())
 		}
 		return
 	}
@@ -561,8 +563,10 @@ func escapeName(name string) string {
 }
 
 // reportFailureWith shrinks data, saves it as a seed, and logs the shrunk op
-// sequence and replay token before the raw bytes and draws report.
-func (m Machine[S]) reportFailureWith(t *testing.T, seed uint64, data []byte, found *Failure, origOps int, w *watchdog) {
+// sequence (with post-op state snapshots) and replay token before the raw
+// bytes and draws report. It returns the shrunk op count (-1 if the draws
+// report did not run) and the replay command.
+func (m Machine[S]) reportFailureWith(t *testing.T, seed uint64, data []byte, found *Failure, origOps int, w *watchdog) (int, string) {
 	out, cost := m.shrink(t, data, found, w)
 	shrunk := !bytes.Equal(out, data)
 	data = out
@@ -578,14 +582,16 @@ func (m Machine[S]) reportFailureWith(t *testing.T, seed uint64, data []byte, fo
 		report, r = m.draws(t, data)
 		hasReport = true
 	}
+	shrunkOps := -1
 	if hasReport {
-		shrunkOps := len(r.Records)
+		shrunkOps = len(r.Records)
 		if origOps > shrunkOps {
 			t.Logf("fuzztape: shrunk %d ops -> %d ops", origOps, shrunkOps)
 		}
-		t.Logf("fuzztape: op sequence (%d ops):\n\t%s", shrunkOps, strings.Join(formatRecords(r.Records), "\n\t"))
+		t.Logf("fuzztape: op sequence (%d ops):\n\t%s", shrunkOps, strings.Join(formatRecordsWithStates(r.Records, r.states), "\n\t"))
 	}
-	t.Logf("fuzztape: replay: %s", rerunReplay(t.Name(), seed, data))
+	replayCmd := rerunReplay(t.Name(), seed, data)
+	t.Logf("fuzztape: replay: %s", replayCmd)
 	if !shrunk {
 		t.Logf("fuzztape: failing input, not shrunk, %d bytes: %x", len(data), data)
 	} else {
@@ -605,6 +611,7 @@ func (m Machine[S]) reportFailureWith(t *testing.T, seed uint64, data []byte, fo
 	if m.OnFailure != nil {
 		m.OnFailure(t, data, r)
 	}
+	return shrunkOps, replayCmd
 }
 
 // writeArtifacts writes a failing input, and its draws report if there
@@ -639,8 +646,9 @@ func artifactsEnabled() bool {
 // what each op drew and what the sequence logged. The execution reports nothing to t: the failure it
 // reproduces has already been reported, by the case that found it.
 func (m Machine[S]) draws(t *testing.T, data []byte) (string, Result) {
-	log := &choiceLog{sites: []site{}, notes: new([]string)}
+	log := &choiceLog{sites: []site{}, notes: new([]string), states: new([]string)}
 	r := m.execT(t, data, nil, nil, log)
+	r.states = *log.states
 	return drawReport(data, log, r), r
 }
 

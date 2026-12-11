@@ -1,10 +1,13 @@
 package fuzztape
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -73,16 +76,16 @@ func TestRunReportsEachFailure(t *testing.T) {
 		once   []string // wanted exactly once
 	}{
 		{"plain", []string{"-fuzztape.failures=all"}, 2, 2, 2, []string{"bug A", "bug B", "fails differently from the 1 failure(s) before it",
-			"not reported again", "2 distinct failure(s), each shrunk above"}, nil},
+			"not reported again", "2 distinct failure signature(s) across"}, nil},
 		{"flaky", []string{"-fuzztape.failures=all"}, 1, 1, 2, []string{"bug A", "fails differently from the 1 failure(s) before it",
 			"bug B: 254) but passed when replayed under it",
 			"did not reproduce in 4 replays", "failing input, not shrunk",
-			"2 distinct failure(s), each shrunk above"}, nil},
+			"2 distinct failure signature(s) across"}, nil},
 		{"bubble", []string{"-fuzztape.failures=all"}, 1, 1, 1, nil, nil},
 		// The first panic is found under the test, with its stack
 		// reported, and the rest outside it; they are one failure.
 		{"panic", []string{"-fuzztape.failures=all"}, 1, 1, 1, []string{"a panicked", "not reported again",
-			"1 distinct failure(s), each shrunk above"}, nil},
+			"1 distinct failure signature(s) across"}, nil},
 		{"default", nil, 1, 1, 1, nil, nil},
 		{"first", []string{"-fuzztape.failures=first"}, 1, 1, 1, nil, nil},
 		{"failfast", []string{"-fuzztape.failures=all", "-test.failfast"}, 1, 1, 1, nil, nil},
@@ -163,7 +166,7 @@ func TestRunSearchDeadline(t *testing.T) {
 	if strings.Contains(out, "test timed out") {
 		t.Fatalf("child was killed by -test.timeout while searching. output:\n%s", out)
 	}
-	wantAll(t, out, "shrunk failing input", "1 distinct failure(s), each shrunk above")
+	wantAll(t, out, "shrunk failing input", "1 distinct failure signature(s) across")
 }
 
 func TestFailuresValue(t *testing.T) {
@@ -190,4 +193,276 @@ func TestFailuresValue(t *testing.T) {
 	if v := new(failuresValue); v.String() != "first" {
 		t.Errorf("zero value String() = %q, want first", v.String())
 	}
+}
+
+type ledgerState struct {
+	balance   int
+	multiline bool
+	calls     *atomic.Int64
+}
+
+func (s *ledgerState) String() string {
+	if s == nil {
+		return "<nil ledger>"
+	}
+	if s.calls != nil {
+		s.calls.Add(1)
+	}
+	if s.multiline {
+		return fmt.Sprintf("balance=%d\noverdrawn=%v", s.balance, s.balance < 0)
+	}
+	return fmt.Sprintf("balance=%d", s.balance)
+}
+
+type panickingState struct{}
+
+func (p *panickingState) String() string {
+	panic("boom in String")
+}
+
+// TestShrunkStatePrinting verifies that:
+//  1. A Machine[S] whose S implements String() prints each post-op state in the
+//     shrunk op sequence (single-line and multi-line).
+//  2. String() is called zero times during passing search iterations and during
+//     shrinking — ONLY during the final shrunk failure report replay.
+//  3. Nil/zero or panicking String() methods never panic the report.
+func TestShrunkStatePrinting(t *testing.T) {
+	if mode := os.Getenv("FUZZTAPE_STATE_MODE"); os.Getenv("FUZZTAPE_CANARY") == "1" && mode != "" {
+		t.Chdir(t.TempDir())
+		var calls atomic.Int64
+		m := Machine[*ledgerState]{
+			Name:   "FuzzLedger",
+			MaxOps: 8,
+			Init: func(*T) *ledgerState {
+				return &ledgerState{multiline: mode == "multiline", calls: &calls}
+			},
+			Ops: []Op[*ledgerState]{
+				NewRecordedOp("deposit", IntRange(1, 20), strconv.Itoa, func(_ *T, s *ledgerState, v int) {
+					s.balance += v
+				}),
+				NewRecordedOp("withdraw", IntRange(1, 20), strconv.Itoa, func(_ *T, s *ledgerState, v int) {
+					s.balance -= v
+				}),
+			},
+			Check: func(t *T, s *ledgerState) {
+				if mode != "pass" && s.balance < 0 {
+					t.Fatalf("balance negative: %d", s.balance)
+				}
+			},
+		}
+		m.Run(t, 50)
+		t.Logf("STRING_CALLS=%d", calls.Load())
+		return
+	}
+
+	t.Run("zero-calls-on-pass", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.Command(os.Args[0], "-test.v", "-test.run", "^TestShrunkStatePrinting$", "-fuzztape.seed=1")
+		cmd.Env = append(os.Environ(), "FUZZTAPE_CANARY=1", "FUZZTAPE_STATE_MODE=pass")
+		b, err := cmd.CombinedOutput()
+		out := string(b)
+		if err != nil {
+			t.Fatalf("expected passing run, got err=%v; output:\n%s", err, out)
+		}
+		wantAll(t, out, "STRING_CALLS=0")
+	})
+
+	t.Run("single-line-and-only-on-report", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.Command(os.Args[0], "-test.v", "-test.run", "^TestShrunkStatePrinting$", "-fuzztape.seed=1")
+		cmd.Env = append(os.Environ(), "FUZZTAPE_CANARY=1", "FUZZTAPE_STATE_MODE=fail")
+		b, err := cmd.CombinedOutput()
+		out := string(b)
+		if err == nil {
+			t.Fatalf("expected failing run; output:\n%s", out)
+		}
+		// Must shrink to 1 op (withdraw(1) => balance=-1) and call String() exactly once.
+		wantAll(t, out,
+			"fuzztape: op sequence (1 ops):",
+			"0: withdraw(1)  => balance=-1",
+			"STRING_CALLS=1",
+		)
+	})
+
+	t.Run("multi-line", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.Command(os.Args[0], "-test.v", "-test.run", "^TestShrunkStatePrinting$", "-fuzztape.seed=1")
+		cmd.Env = append(os.Environ(), "FUZZTAPE_CANARY=1", "FUZZTAPE_STATE_MODE=multiline")
+		b, err := cmd.CombinedOutput()
+		out := string(b)
+		if err == nil {
+			t.Fatalf("expected failing run; output:\n%s", out)
+		}
+		wantAll(t, out,
+			"fuzztape: op sequence (1 ops):",
+			"0: withdraw(1)",
+			"=> balance=-1",
+			"overdrawn=true",
+			"STRING_CALLS=1",
+		)
+	})
+
+	t.Run("nil-and-panicking-state", func(t *testing.T) {
+		if got := safeFormatState(nil); got != "<nil>" {
+			t.Errorf("safeFormatState(nil) = %q, want <nil>", got)
+		}
+		var nilLedger *ledgerState
+		if got := safeFormatState(nilLedger); got != "<nil ledger>" {
+			t.Errorf("safeFormatState(nil *ledgerState) = %q, want <nil ledger>", got)
+		}
+		got := safeFormatState(&panickingState{})
+		if !strings.Contains(got, "boom in String") {
+			t.Errorf("safeFormatState(&panickingState{}) = %q, want panic detail without crashing", got)
+		}
+	})
+}
+
+// TestRunReportsPanicGroupingAndSummary verifies:
+//  1. Two panics with different messages at the same site (e.g. index out of
+//     range [-1] vs [7]) collapse into 1 signature with hits >= 2.
+//  2. Panics at different sites stay separate.
+//  3. Panics at the same site with different panic types stay separate.
+//  4. The compact -fuzztape.failures=all summary table prints hit counts,
+//     file:line, phase, shrunk op count, and working -fuzztape.replay=ft1_... tokens.
+func TestRunReportsPanicGroupingAndSummary(t *testing.T) {
+	if mode := os.Getenv("FUZZTAPE_PANIC_GROUP"); os.Getenv("FUZZTAPE_CANARY") == "1" && mode != "" {
+		t.Chdir(t.TempDir())
+		panicAtOneSite := func(v any) {
+			panic(v)
+		}
+		switch mode {
+		case "same-site-bounds":
+			m := Machine[*int]{
+				Name:   "FuzzSameSiteBounds",
+				MaxOps: 4,
+				Init:   func(*T) *int { return new(int) },
+				Ops: []Op[*int]{
+					NewRecordedOp("idx", IntRange(-3, 9), strconv.Itoa, func(_ *T, _ *int, v int) {
+						s := []int{10, 20, 30}
+						if v < 0 || v >= len(s) {
+							_ = s[v] // single panic site, varying index values
+						}
+					}),
+				},
+			}
+			m.Run(t, 40)
+		case "diff-type-same-site":
+			m := Machine[*int]{
+				Name:   "FuzzDiffTypeSameSite",
+				MaxOps: 4,
+				Init:   func(*T) *int { return new(int) },
+				Ops: []Op[*int]{
+					{Name: "strPanic", Apply: func(t *T, _ *int) {
+						if t.Byte() >= 0x80 {
+							panicAtOneSite("string panic")
+						}
+					}},
+					{Name: "intPanic", Apply: func(t *T, _ *int) {
+						if t.Byte() >= 0x80 {
+							panicAtOneSite(42)
+						}
+					}},
+				},
+			}
+			m.Run(t, 60)
+		case "diff-sites":
+			m := Machine[*int]{
+				Name:   "FuzzDiffSites",
+				MaxOps: 4,
+				Init:   func(*T) *int { return new(int) },
+				Ops: []Op[*int]{
+					{Name: "siteA", Apply: func(t *T, _ *int) {
+						if v := int(t.Byte()); v >= 0x80 {
+							var s []int
+							_ = s[v] // site A
+						}
+					}},
+					{Name: "siteB", Apply: func(t *T, _ *int) {
+						if v := int(t.Byte()); v >= 0x80 {
+							var s []int
+							_ = s[v] // site B
+						}
+					}},
+				},
+			}
+			m.Run(t, 60)
+		}
+		return
+	}
+
+	t.Run("same-site-bounds-collapse", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.Command(os.Args[0], "-test.v", "-test.run", "^TestRunReportsPanicGroupingAndSummary$",
+			"-fuzztape.seed=1", "-fuzztape.failures=all")
+		cmd.Env = append(os.Environ(), "FUZZTAPE_CANARY=1", "FUZZTAPE_PANIC_GROUP=same-site-bounds")
+		b, err := cmd.CombinedOutput()
+		out := string(b)
+		if err == nil {
+			t.Fatalf("expected failure; output:\n%s", out)
+		}
+		wantAll(t, out,
+			"fuzztape: 1 distinct failure signature(s) across",
+			"failures_test.go:",
+			"(apply)",
+			"shrunk: 1 ops  replay: go test -run '^TestRunReportsPanicGroupingAndSummary$' -fuzztape.replay=ft1_",
+		)
+		// Verify hit count is >= 2.
+		reHits := regexp.MustCompile(`\[1\] (\d+) hits  failures_test\.go:\d+  \(apply\)`)
+		m := reHits.FindStringSubmatch(out)
+		if len(m) != 2 {
+			t.Fatalf("summary missing [1] N hits line; output:\n%s", out)
+		}
+		hits, _ := strconv.Atoi(m[1])
+		if hits < 2 {
+			t.Errorf("hits = %d, want >= 2; output:\n%s", hits, out)
+		}
+		// Extract replay token from summary and verify it actually replays the failure.
+		reTok := regexp.MustCompile(`shrunk: 1 ops  replay: .*?-fuzztape\.replay=(ft1_[A-Za-z0-9_-]+)`)
+		tm := reTok.FindStringSubmatch(out)
+		if len(tm) != 2 {
+			t.Fatalf("summary missing replay token; output:\n%s", out)
+		}
+		rcmd := exec.Command(os.Args[0], "-test.v", "-test.run", "^TestRunReportsPanicGroupingAndSummary$",
+			"-fuzztape.replay="+tm[1])
+		rcmd.Env = append(os.Environ(), "FUZZTAPE_CANARY=1", "FUZZTAPE_PANIC_GROUP=same-site-bounds")
+		rb, rerr := rcmd.CombinedOutput()
+		if rerr == nil {
+			t.Fatalf("replay with summary token %s passed; want failure; output:\n%s", tm[1], string(rb))
+		}
+		wantAll(t, string(rb), "index out of range")
+	})
+
+	t.Run("diff-type-same-site-separate", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.Command(os.Args[0], "-test.v", "-test.run", "^TestRunReportsPanicGroupingAndSummary$",
+			"-fuzztape.seed=1", "-fuzztape.failures=all")
+		cmd.Env = append(os.Environ(), "FUZZTAPE_CANARY=1", "FUZZTAPE_PANIC_GROUP=diff-type-same-site")
+		b, err := cmd.CombinedOutput()
+		out := string(b)
+		if err == nil {
+			t.Fatalf("expected failure; output:\n%s", out)
+		}
+		wantAll(t, out,
+			"fuzztape: 2 distinct failure signature(s) across",
+			"[1] ",
+			"[2] ",
+		)
+	})
+
+	t.Run("diff-sites-separate", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.Command(os.Args[0], "-test.v", "-test.run", "^TestRunReportsPanicGroupingAndSummary$",
+			"-fuzztape.seed=1", "-fuzztape.failures=all")
+		cmd.Env = append(os.Environ(), "FUZZTAPE_CANARY=1", "FUZZTAPE_PANIC_GROUP=diff-sites")
+		b, err := cmd.CombinedOutput()
+		out := string(b)
+		if err == nil {
+			t.Fatalf("expected failure; output:\n%s", out)
+		}
+		wantAll(t, out,
+			"fuzztape: 2 distinct failure signature(s) across",
+			"[1] ",
+			"[2] ",
+		)
+	})
 }

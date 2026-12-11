@@ -82,6 +82,11 @@ type choiceLog struct {
 	// sites, it is for the failure report.
 	notes *[]string
 
+	// states, when non-nil, collects fmt.Sprintf("%v", s) after each op
+	// during the final shrunk failure report replay. Always nil during
+	// search, Exec, Fuzz, Replay, and shrinking.
+	states *[]string
+
 	// targetOps records, per T.Target label, the 0-based op index at which
 	// the label's highest score was last achieved during execution (-1 if
 	// in Init). Populated by Machine.exec when a choiceLog is attached.

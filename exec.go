@@ -90,6 +90,15 @@ type Failure struct {
 	// are a shrinking heuristic, not a contract about failure identity.
 	format string
 	site   string
+	// panicType is non-empty when the failure came from a recovered
+	// panic (fmt.Sprintf("%T", panicVal)), so panics are grouped by
+	// (Phase, site, panicType).
+	panicType string
+}
+
+// isPanic reports whether f was recorded from a recovered panic.
+func (f *Failure) isPanic() bool {
+	return f != nil && f.panicType != ""
 }
 
 // Error formats f as an error string.
@@ -119,6 +128,9 @@ func (f *Failure) Error() string {
 func (f *Failure) sameAs(g *Failure) bool {
 	if f == nil || g == nil {
 		return f == nil && g == nil
+	}
+	if f.isPanic() || g.isPanic() {
+		return f.Phase == g.Phase && f.site == g.site && f.panicType == g.panicType
 	}
 	return f.Phase == g.Phase && f.format == g.format && f.site == g.site
 }
@@ -210,6 +222,9 @@ type Result struct {
 	// last improved (-1 if in Init).
 	targets   map[string]float64
 	targetOps map[string]int
+	// states holds fmt.Sprintf("%v", s) after each op when state capture
+	// is enabled (only for the final shrunk failure report).
+	states []string
 }
 
 // hasApplied reports whether at least one op in r applied without being
@@ -374,6 +389,10 @@ func (e *execution[S]) isHelper(name string) bool {
 // fail records a failure raised at site against the current phase without
 // reporting it. Result.Failure keeps the first one; failed is per phase.
 func (e *execution[S]) fail(site, format string, args ...any) {
+	e.failWith(site, "", format, args...)
+}
+
+func (e *execution[S]) failWith(site, panicType, format string, args ...any) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.failed = true
@@ -382,11 +401,12 @@ func (e *execution[S]) fail(site, format string, args ...any) {
 	}
 	if e.result.Failure == nil {
 		e.result.Failure = &Failure{
-			Phase:   e.phase,
-			Op:      e.op,
-			Message: fmt.Sprintf(format, args...),
-			format:  format,
-			site:    site,
+			Phase:     e.phase,
+			Op:        e.op,
+			Message:   fmt.Sprintf(format, args...),
+			format:    format,
+			site:      site,
+			panicType: panicType,
 		}
 	}
 }
@@ -458,8 +478,9 @@ func (e *execution[S]) panicked(r any, site string) {
 	// The failure is recorded without the stack, so that a panic has
 	// one identity whether or not it was reported with one: Run finds
 	// a failure under the test, with stacks, and replays it outside.
+	panicType := fmt.Sprintf("%T", r)
 	format, args := "fuzztape: %s panicked: %v", []any{where, r}
-	e.fail(site, format, args...)
+	e.failWith(site, panicType, format, args...)
 	if e.stacks {
 		// The stack is captured here, at the recover, where the
 		// panicking frames are still on it.
@@ -495,6 +516,49 @@ func formatRecords(records []Record) []string {
 			out = append(out, name+" ("+r.Reason+")")
 		default:
 			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// safeFormatState formats s with %v, recovering any panic raised by a
+// custom String or Format method on a nil or zero value.
+func safeFormatState(s any) (out string) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = fmt.Sprintf("<panic formatting state: %v>", r)
+		}
+	}()
+	return fmt.Sprintf("%v", s)
+}
+
+// formatRecordsWithStates renders records with 0-based indices and post-op
+// state snapshots (from states) for the final shrunk failure report.
+func formatRecordsWithStates(records []Record, states []string) []string {
+	lines := formatRecords(records)
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		var st string
+		if i < len(states) {
+			st = strings.TrimRight(states[i], "\r\n")
+		}
+		switch {
+		case st == "":
+			out[i] = fmt.Sprintf("%d: %s", i, line)
+		case !strings.Contains(st, "\n"):
+			out[i] = fmt.Sprintf("%d: %s  => %s", i, line, st)
+		default:
+			var b strings.Builder
+			fmt.Fprintf(&b, "%d: %s", i, line)
+			for j, sl := range strings.Split(st, "\n") {
+				if j == 0 {
+					b.WriteString("\n\t    => ")
+				} else {
+					b.WriteString("\n\t       ")
+				}
+				b.WriteString(sl)
+			}
+			out[i] = b.String()
 		}
 	}
 	return out
@@ -605,6 +669,16 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 	t.startSpan("Init")
 	s := m.Init(t)
 	t.closeSpans(0)
+	if t.log != nil && t.log.states != nil {
+		defer func() {
+			e.mu.Lock()
+			n := len(e.result.Records)
+			e.mu.Unlock()
+			if len(*t.log.states) < n {
+				*t.log.states = append(*t.log.states, safeFormatState(s))
+			}
+		}()
+	}
 	h := e.health
 	maxOps := m.MaxOps
 	if maxOps <= 0 {
@@ -697,6 +771,9 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 			e.record.Reason = reason
 		}
 		e.mu.Unlock()
+		if t.log != nil && t.log.states != nil {
+			*t.log.states = append(*t.log.states, safeFormatState(s))
+		}
 		if h != nil {
 			h.selected[idx]++
 			if ok {
