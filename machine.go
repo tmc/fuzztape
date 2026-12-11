@@ -348,6 +348,10 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	}
 	w := m.startWatchdog()
 	defer w.stop()
+	if tok := *replayFlag; tok != "" {
+		m.runReplayToken(t, tok, w)
+		return
+	}
 	if !m.replaySeeds(t, w) {
 		return
 	}

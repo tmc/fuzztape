@@ -106,3 +106,15 @@ var subtestsFlag = func() *bool {
 	}
 	return b
 }()
+
+// replayFlag is the -fuzztape.replay flag, registered only in a test
+// binary, like seedFlag. Outside a test binary, FUZZTAPE_REPLAY sets it.
+var replayFlag = func() *string {
+	s := new(string)
+	if testing.Testing() {
+		flag.StringVar(s, "fuzztape.replay", "", "replay a single shrunk case from a fuzztape replay token (ft1_...)")
+	} else if v := os.Getenv("FUZZTAPE_REPLAY"); v != "" {
+		*s = v
+	}
+	return s
+}()
