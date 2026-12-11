@@ -228,6 +228,7 @@ testing nothing.
     by a release before the sequence ends.
   - corpus loads seed inputs from a directory and reports the ones that
     no longer decode to a distinct op sequence.
+  - crashfs models a writable file system subject to power cuts.
   - faults injects tape-driven I/O faults into streams, connections and files.
   - history writes a [Machine.Exec] history as NDJSON for TLA+ trace
     validation, ending with a marker that makes a truncated trace

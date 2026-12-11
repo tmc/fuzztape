@@ -128,6 +128,7 @@ Each addresses one way a stateful test can pass while testing nothing.
   leak that only wedges thousands of operations later.
 - [`corpus`](corpus) — seed loading, and an audit naming the saved
   inputs that no longer decode to a distinct op sequence.
+- [`crashfs`](crashfs) — a writable file system for testing crash recovery.
 - [`faults`](faults) — tape-driven fault injection: one-shot read and
   write errors, a read cut after a chosen number of bytes, dropped and
   partial writes, and sleeps that advance virtual time, on an
