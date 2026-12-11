@@ -581,7 +581,7 @@ func formatRecordsWithStates(records []Record, states []string) []string {
 		case st == "":
 			out[i] = fmt.Sprintf("%d: %s", i, line)
 		case !strings.Contains(st, "\n"):
-			out[i] = fmt.Sprintf("%d: %s  => %s", i, line, st)
+			out[i] = fmt.Sprintf("%d: %s => %s", i, line, st)
 		default:
 			var b strings.Builder
 			fmt.Fprintf(&b, "%d: %s", i, line)

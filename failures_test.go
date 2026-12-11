@@ -279,7 +279,7 @@ func TestShrunkStatePrinting(t *testing.T) {
 		// Must shrink to 1 op (withdraw(1) => balance=-1) and call String() exactly once.
 		wantAll(t, out,
 			"fuzztape: op sequence (1 ops):",
-			"0: withdraw(1)  => balance=-1",
+			"0: withdraw(1) => balance=-1",
 			"STRING_CALLS=1",
 		)
 	})
