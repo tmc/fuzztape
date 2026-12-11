@@ -57,6 +57,9 @@ func (op Op[S]) WithWeight(n int) Op[S] {
 // apply. The parameter is drawn once, before apply runs, which is what
 // lets two implementations of the same operation — a system under test
 // and a reference model — be driven with identical input.
+//
+// The op records no argument, so a failing input logs it by name alone.
+// Use [NewRecordedOp] to log the drawn value too.
 func NewOp[S, A any](name string, g Gen[A], apply func(t *T, s S, v A)) Op[S] {
 	return Op[S]{
 		Name:  name,
@@ -103,6 +106,12 @@ type steeringConfig = steering.Config
 // A Machine describes a stateful property test: a system under test, a
 // set of operations, and an invariant. Each input decodes to a bounded
 // operation sequence; the invariant is checked after every applied op.
+//
+// A failing input is logged as its op sequence, each op with its
+// arguments and the state after it, formatted with %v. Build ops with
+// [NewRecordedOp], or call [T.RecordArgs], so that their arguments
+// appear; [NewOp] records none. Give S a String method, so that the
+// log shows the state even when S is a pointer.
 type Machine[S any] struct {
 	// Init returns a fresh system under test. It may draw from the
 	// tape to vary the starting state; those draws precede the first
