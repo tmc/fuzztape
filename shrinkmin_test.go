@@ -1,14 +1,17 @@
 package fuzztape
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
+	"math/rand"
 	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 )
 
 // This file checks that Machine.Run reaches the true minimum on machines
@@ -60,6 +63,7 @@ func minTargets() []minTarget {
 // TestShrinkMinimumRun runs each minTarget under Run, in a child process,
 // with seeds 1 to 5, and checks that every shrunk failure is the minimum.
 func TestShrinkMinimumRun(t *testing.T) {
+	useShrinker(t, true)
 	if os.Getenv("FUZZTAPE_SHRINKMIN") == "1" {
 		for _, tt := range minTargets() {
 			for seed := int64(1); seed <= 5; seed++ {
@@ -79,7 +83,6 @@ func TestShrinkMinimumRun(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs Machine.Run 15 times")
 	}
-	useShrinker(t, true) // the child inherits it
 	out, _ := runChildEnv(t, "^TestShrinkMinimumRun$", "FUZZTAPE_SHRINKMIN=1")
 	re := regexp.MustCompile(`SHRUNK (\w+) seed=(\d+) ops=(\d+): (.*)`)
 	got := map[string]int{}
@@ -298,4 +301,58 @@ func (s *notesStore) store() string {
 		out = append(out, fmt.Sprintf("%d=%s:%s", id, s.notes[id].owner, s.notes[id].body))
 	}
 	return strings.Join(out, ";")
+}
+
+// TestMachineShrink checks Machine.Shrink: with a nil predicate it
+// returns what Run's shrinking does, and with a predicate it keeps
+// inputs the predicate accepts whether or not they fail.
+func TestMachineShrink(t *testing.T) {
+	useShrinker(t, true)
+	bank := bankMachine()
+	rng := rand.New(rand.NewSource(1))
+	for n := 0; n < 5; {
+		in := make([]byte, 16+rng.Intn(496))
+		rng.Read(in)
+		if bank.exec1(in, nil, nil).Failure == nil {
+			continue
+		}
+		n++
+		got := bank.Shrink(in, nil)
+		want, _ := bank.shrink(t, in, nil, nil)
+		if !bytes.Equal(got, want) {
+			t.Errorf("Shrink(%x, nil) = %x (%s); Run's shrink gives %x (%s)", in, got, render(bank.Exec(got)), want, render(bank.Exec(want)))
+		}
+	}
+
+	threeOps := func(r Result) bool { return len(r.Records) >= 3 }
+	for _, tt := range []struct {
+		name  string
+		in    []byte
+		fails func(Result) bool
+		want  string
+	}{
+		{"predicate", bytes.Repeat([]byte{0, 2}, 8), threeOps, "deposit(1) deposit(1) deposit(1)"},
+		{"predicate rejects input", []byte{0, 2}, threeOps, "deposit(20)"},
+		{"input passes", []byte{0, 2}, nil, "deposit(20)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := render(bank.Exec(bank.Shrink(tt.in, tt.fails))); got != tt.want {
+				t.Errorf("Shrink(%x) decodes to %q; want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+
+	// A Bubble machine shrinks inside a bubble, and outside one is
+	// returned unshrunk, as Exec refuses to run it.
+	bubbled := bankMachine()
+	bubbled.Bubble = true
+	in := bytes.Repeat([]byte{0, 2}, 8)
+	if got := bubbled.Shrink(in, threeOps); !bytes.Equal(got, in) {
+		t.Errorf("Shrink outside a bubble returned %x; want the input %x", got, in)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := render(bubbled.Exec(bubbled.Shrink(in, threeOps))); got != "deposit(1) deposit(1) deposit(1)" {
+			t.Errorf("Shrink inside a bubble decodes to %q; want deposit(1) deposit(1) deposit(1)", got)
+		}
+	})
 }

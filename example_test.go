@@ -246,3 +246,64 @@ func ExampleTape_Span_recipes() {
 	// Output:
 	// item="" tag=<nil> expr=0 date=2020-01-01T00:00:00Z
 }
+
+// Shrink reduces a failing input without a testing.T. Here a stack
+// overflows past three items, and an input of six ops that overflows it
+// shrinks to four pushes of zero.
+func ExampleMachine_Shrink() {
+	m := fuzztape.Machine[*[]int]{
+		Init: func(*fuzztape.T) *[]int { return new([]int) },
+		Ops: []fuzztape.Op[*[]int]{
+			fuzztape.NewRecordedOp("push", fuzztape.IntRange(0, 9), strconv.Itoa, func(t *fuzztape.T, s *[]int, v int) {
+				*s = append(*s, v)
+			}),
+			{Name: "pop", Apply: func(t *fuzztape.T, s *[]int) {
+				if len(*s) > 0 {
+					*s = (*s)[:len(*s)-1]
+				}
+			}},
+		},
+		Check: func(t *fuzztape.T, s *[]int) {
+			if len(*s) > 3 {
+				t.Fatalf("overflow: %d items", len(*s))
+			}
+		},
+	}
+	data := []byte{0, 1, 0, 2, 1, 0, 1, 0, 2, 0, 1, 0, 2}
+	fmt.Println(m.Exec(data).Failure)
+	shrunk := m.Shrink(data, nil)
+	r := m.Exec(shrunk)
+	for _, rec := range r.Records {
+		fmt.Println(rec.Name, rec.Args)
+	}
+	fmt.Println(r.Failure)
+	// Output:
+	// check (op 5): overflow: 4 items
+	// push 0
+	// push 0
+	// push 0
+	// push 0
+	// check (op 3): overflow: 4 items
+}
+
+// A replay token carries one input of a machine and the test that runs
+// it. Passed to go test as -fuzztape.replay, it makes Run or Fuzz in
+// that test run the input once, and fail if the input no longer selects
+// the ops it selected when the token was made.
+func ExampleMachine_EncodeReplayToken() {
+	m := fuzztape.Machine[*int]{
+		Init: func(*fuzztape.T) *int { return new(int) },
+		Ops: []fuzztape.Op[*int]{
+			{Name: "inc", Apply: func(_ *fuzztape.T, n *int) { *n++ }},
+			{Name: "dec", Apply: func(_ *fuzztape.T, n *int) { *n-- }},
+		},
+	}
+	tok := m.EncodeReplayToken("TestCounter/case0007", []byte{0, 1})
+	fmt.Println("go test -run '^TestCounter$' -fuzztape.replay=" + tok)
+
+	test, data, err := fuzztape.DecodeReplayToken(tok)
+	fmt.Println(test, data, err)
+	// Output:
+	// go test -run '^TestCounter$' -fuzztape.replay=ft1_AQMAAAAAAAAAAAtUZXN0Q291bnRlcpp0cdt7IoGdAgIDaW5jA2RlYwIAAQIAAVjfaY0
+	// TestCounter [0 1] <nil>
+}

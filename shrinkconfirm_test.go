@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // flakyExecs counts the executions of a flaky machine, and flakySeen the
@@ -137,6 +138,12 @@ func TestShrinkConfirm(t *testing.T) {
 // spike saw its shrunk inputs turn flaky this way.
 func TestShrinkConfirmCoin(t *testing.T) {
 	useShrinker(t, true)
+	// The count depends on measured times; pin it, so that a slow
+	// replay on a loaded machine cannot lower it. confirmCount has its
+	// own test.
+	old := confirmCount
+	defer func() { confirmCount = old }()
+	confirmCount = func(time.Duration, time.Duration) int { return maxConfirmReplays }
 	const trials = 200
 	flakyResults := 0
 	for seed := range int64(trials) {
@@ -154,6 +161,24 @@ func TestShrinkConfirmCoin(t *testing.T) {
 	}
 	if flakyResults > 0 {
 		t.Errorf("%d of %d shrinks returned an input that fails half the time; want 0", flakyResults, trials)
+	}
+}
+
+func TestConfirmCount(t *testing.T) {
+	for _, tt := range []struct {
+		search, cost time.Duration
+		want         int
+	}{
+		{time.Millisecond, time.Microsecond, maxConfirmReplays},
+		{0, 0, maxConfirmReplays},
+		{time.Second, 50 * time.Millisecond, confirmReplays + 2},        // 100ms slack: 2 more
+		{80 * time.Second, 100 * time.Millisecond, confirmReplays + 12}, // 10s: 100 more, capped
+		{20 * time.Second, 500 * time.Millisecond, confirmReplays + 5},  // 2.5s: 5 more
+		{time.Minute, 30 * time.Second, confirmReplays},                 // none fit
+	} {
+		if got := confirmCount(tt.search, tt.cost); got != tt.want {
+			t.Errorf("confirmCount(%v, %v) = %d; want %d", tt.search, tt.cost, got, tt.want)
+		}
 	}
 }
 

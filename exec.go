@@ -276,6 +276,43 @@ func inBubble() (ok bool) {
 	return true
 }
 
+// Shrink returns the smallest input it finds, starting from data, whose
+// execution fails reports true of. It does not require a testing.T.
+//
+// A nil fails keeps an input when it fails as data does: in the same
+// phase, reported from the same place with the same format string, or
+// panicking with the same type at the same place. That is the rule
+// [Machine.Run] shrinks by, and Shrink runs the same search, so Run and
+// Shrink agree on what they return for a deterministic machine.
+//
+// Shrink makes each attempt once, and keeps it if fails reports true:
+// unlike Run, it does not replay inputs to confirm a failure, and it has
+// no deadline, only a bound on attempts. If data does not satisfy fails,
+// Shrink returns data. A machine that sets [Machine.Bubble] must be
+// shrunk inside a bubble the caller creates; outside one, Shrink returns
+// data.
+func (m Machine[S]) Shrink(data []byte, fails func(Result) bool) []byte {
+	if m.Bubble && !inBubble() {
+		return data
+	}
+	first := m.exec1(data, nil, nil)
+	if fails == nil {
+		want := first.Failure
+		if want == nil {
+			return data
+		}
+		fails = func(r Result) bool { return want.sameAs(r.Failure) }
+	}
+	if !fails(first) {
+		return data
+	}
+	attempt := func(d []byte, splits *[]int, log *choiceLog) bool {
+		r := m.exec1(d, splits, log)
+		return fails(r)
+	}
+	return shrinkInput(data, attempt, func() bool { return false })
+}
+
 // exec1 runs one input outside a test, recording tape offsets in splits if it
 // is non-nil and the choices it decodes in log if that is. It is the
 // failure oracle shrink uses for an unbubbled machine.

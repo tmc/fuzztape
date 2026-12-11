@@ -317,8 +317,8 @@ func (s *choiceShrinker) deleteSpans() {
 	}
 }
 
-// deleteAndAdjust deletes one top-level span — an op — or, when the
-// log has no spans, one choice, and changes what remains so that it
+// deleteAndAdjust deletes one span — an op, a slice element, a
+// generator's draws — or, when the log has no spans, one choice, and changes what remains so that it
 // still fails, keeping the edit only if it strictly reduces the choice
 // count. This escapes local minima where deleting an op alone breaks the
 // failure and changing a remaining op restores it. It makes four sweeps,
@@ -346,7 +346,7 @@ func (s *choiceShrinker) deleteAndAdjust() {
 	for k := len(s.log.spans) - 1; k >= 0; k-- {
 		sp := s.log.spans[k]
 		r := [2]int{sp.start, sp.end}
-		if sp.depth == 0 && sp.end > sp.start && !slices.Contains(dels, r) {
+		if sp.end > sp.start && !slices.Contains(dels, r) {
 			dels = append(dels, r)
 		}
 	}

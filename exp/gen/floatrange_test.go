@@ -8,6 +8,21 @@ import (
 	"github.com/tmc/fuzztape"
 )
 
+func TestFloat64RangeShrinks(t *testing.T) {
+	if got, ok := shrinkGenValue(t, Float64Range(-1e9, 1e9), func(x float64) bool { return x > 1000 }); !ok || got != 1001 {
+		t.Errorf("x>1000 shrank to %g (ok=%v), want 1001", got, ok)
+	}
+	if got, ok := shrinkGenValue(t, Float64Range(-10, 10), func(x float64) bool { return math.IsNaN(math.Sqrt(x)) }); !ok || got != -1 {
+		t.Errorf("sqrt(x) NaN shrank to %g (ok=%v), want -1", got, ok)
+	}
+	if got, ok := shrinkGenValue(t, Float64Range(0, 1e20), func(x float64) bool { return x+1 == x }); !ok || got != 1<<53 {
+		t.Errorf("x+1==x shrank to %.0f (ok=%v), want %.0f (2^53)", got, ok, float64(1<<53))
+	}
+	if got, ok := shrinkGenValue(t, Float64Range(-1, 1), func(x float64) bool { return math.IsInf(1/x, 0) }); !ok || got != 0 {
+		t.Errorf("1/x Inf shrank to %g (ok=%v), want 0", got, ok)
+	}
+}
+
 func TestFloat64RangeValuesAndBounds(t *testing.T) {
 	zeros := []struct {
 		lo, hi, want float64

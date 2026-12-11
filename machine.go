@@ -1152,7 +1152,7 @@ const maxConfirmReplays = 16
 // A machine that runs in microseconds pays 16 replays, which let a
 // result that fails half the time through once in 65536 shrinks rather
 // than once in 16.
-func confirmCount(search, cost time.Duration) int {
+var confirmCount = func(search, cost time.Duration) int {
 	if cost <= 0 {
 		return maxConfirmReplays
 	}
@@ -1172,7 +1172,6 @@ const confirmSlack = 100 * time.Millisecond
 // in time to leave t's deadline room for shrink's replays of it and the
 // draws report.
 func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure, cost *time.Duration, kept *[]keptInput) []byte {
-	attempts := 0
 	// attempt runs d, recording its op offsets in splits and its choices
 	// in log for whichever is non-nil, and reports whether it keeps the
 	// failure (see execT).
@@ -1205,6 +1204,16 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 		}
 		return ok
 	}
+	return shrinkInput(data, attempt, func() bool { return stopped })
+}
+
+// shrinkInput is the search Run's shrinking and [Machine.Shrink] share:
+// it returns the smallest input it finds, starting from data, for which
+// attempt reports true. attempt runs an input, recording its op offsets
+// in splits and its choices in log for whichever is non-nil. stopped
+// reports that attempt has stopped running inputs, at a deadline.
+func shrinkInput(data []byte, attempt func(d []byte, splits *[]int, log *choiceLog) bool, stopped func() bool) []byte {
+	attempts := 0
 	splitsOf := func(d []byte) []int {
 		var splits []int
 		attempt(d, &splits, nil)
@@ -1251,7 +1260,7 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 	splits := func(d []byte) []int { attempts++; return splitsOf(d) }
 	for range bytesRounds {
 		out := trim(shrinkBytes(data, &attempts, fails, splits))
-		if bytes.Equal(out, data) || stopped {
+		if bytes.Equal(out, data) || stopped() {
 			return out
 		}
 		data = out
