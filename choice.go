@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -106,6 +107,48 @@ type choiceLog struct {
 	// Machine.Run, copies earlier values over later ones in place.
 	// Always nil during Exec, Fuzz, Replay, and shrinking.
 	reuse *valueReuse
+}
+
+// prealloc sizes the choice-log slices before Machine.Init runs so that
+// bookkeeping growth does not land inside a budget.Alloc window.
+func (l *choiceLog) prealloc(inputLen, maxOps int) {
+	wantChoices := max(inputLen, 64)
+	if cap(l.choices) < wantChoices {
+		l.choices = make([]choice, 0, wantChoices)
+	}
+	wantSpans := max(inputLen+32, maxOps*2+32)
+	if cap(l.spans) < wantSpans {
+		l.spans = make([]span, 0, wantSpans)
+	}
+	if cap(l.open) < 16 {
+		l.open = make([]int, 0, 16)
+	}
+}
+
+// reset clears l for reuse on the next case while keeping its backing arrays.
+func (l *choiceLog) reset(sw *swarmState, bi *genBias, ru *valueReuse) {
+	l.choices = l.choices[:0]
+	l.spans = l.spans[:0]
+	l.open = l.open[:0]
+	l.sites = nil
+	l.notes = nil
+	l.states = nil
+	l.targetOps = nil
+	l.swarm = sw
+	l.bias = bi
+	l.reuse = ru
+}
+
+// clone returns a compact copy of l safe to retain past the current case.
+func (l *choiceLog) clone() *choiceLog {
+	if l == nil {
+		return nil
+	}
+	return &choiceLog{
+		choices:   slices.Clone(l.choices),
+		spans:     slices.Clone(l.spans),
+		targetOps: l.targetOps,
+	}
 }
 
 // begin starts recording a choice. It returns the choice's offset and

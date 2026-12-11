@@ -10,12 +10,21 @@ import "math/rand"
 // the input tape using the existing Tape encodings (e.g. encodeIntN) so the
 // resulting tape is an ordinary self-contained []byte that Machine.Exec
 // replays and shrinks identically with zero wire-format change.
+type smallPalette struct {
+	n    int
+	vals [3]int
+	sz   int
+}
+
 type genBias struct {
-	rng        *rand.Rand
-	wide       bool
-	lowEntropy bool
-	charAlpha  []byte
-	palettes   map[int][]int
+	rng           *rand.Rand
+	wide          bool
+	lowEntropy    bool
+	charAlpha     [4]byte
+	charAlphaLen  int
+	palettes      [8]smallPalette
+	numPalettes   int
+	extraPalettes map[int][]int
 }
 
 // biasFor returns a per-case generation-time bias state for the random input
@@ -77,7 +86,8 @@ func (b *genBias) rewriteWideInt(t *Tape, n int) {
 		bounds := [...]int{0, 1, 2, n - 1, n - 2, p2, max(0, p2-1)}
 		v = bounds[b.rng.Intn(len(bounds))]
 	}
-	if enc, ok := encodeIntN(nil, uint64(n), uint64(v)); ok && t.pos+len(enc) <= len(t.data) {
+	var encBuf [9]byte
+	if enc, ok := encodeIntN(encBuf[:0], uint64(n), uint64(v)); ok && t.pos+len(enc) <= len(t.data) {
 		copy(t.data[t.pos:], enc)
 	}
 }
@@ -89,23 +99,51 @@ func (b *genBias) rewriteSmallPalette(t *Tape, n int) {
 	if b.rng.Intn(10) == 0 {
 		return
 	}
-	if b.palettes == nil {
-		b.palettes = make(map[int][]int, 2)
+	var v int
+	found := false
+	for i := range b.numPalettes {
+		if b.palettes[i].n == n {
+			p := &b.palettes[i]
+			v = p.vals[b.rng.Intn(p.sz)]
+			found = true
+			break
+		}
 	}
-	pal := b.palettes[n]
-	if pal == nil {
+	if !found && b.numPalettes < len(b.palettes) {
 		sz := 1
 		if b.rng.Intn(2) == 0 {
 			sz = 2 + b.rng.Intn(2) // 2 or 3
 		}
-		pal = make([]int, sz)
-		for i := range pal {
-			pal[i] = b.rng.Intn(n)
+		p := &b.palettes[b.numPalettes]
+		p.n = n
+		p.sz = sz
+		for i := range sz {
+			p.vals[i] = b.rng.Intn(n)
 		}
-		b.palettes[n] = pal
+		b.numPalettes++
+		v = p.vals[b.rng.Intn(p.sz)]
+		found = true
 	}
-	v := pal[b.rng.Intn(len(pal))]
-	if enc, ok := encodeIntN(nil, uint64(n), uint64(v)); ok && t.pos+len(enc) <= len(t.data) {
+	if !found {
+		if b.extraPalettes == nil {
+			b.extraPalettes = make(map[int][]int, 2)
+		}
+		pal := b.extraPalettes[n]
+		if pal == nil {
+			sz := 1
+			if b.rng.Intn(2) == 0 {
+				sz = 2 + b.rng.Intn(2) // 2 or 3
+			}
+			pal = make([]int, sz)
+			for i := range pal {
+				pal[i] = b.rng.Intn(n)
+			}
+			b.extraPalettes[n] = pal
+		}
+		v = pal[b.rng.Intn(len(pal))]
+	}
+	var encBuf [9]byte
+	if enc, ok := encodeIntN(encBuf[:0], uint64(n), uint64(v)); ok && t.pos+len(enc) <= len(t.data) {
 		copy(t.data[t.pos:], enc)
 	}
 }
@@ -119,15 +157,15 @@ func (b *genBias) rewriteCharByte(t *Tape) {
 	if t.log.spans[t.log.open[len(t.log.open)-1]].label != "char" {
 		return
 	}
-	if b.charAlpha == nil {
+	if b.charAlphaLen == 0 {
 		sz := 1
 		if b.rng.Intn(2) == 0 {
 			sz = 2 + b.rng.Intn(3) // 2..4
 		}
-		b.charAlpha = make([]byte, sz)
-		for i := range b.charAlpha {
+		for i := range sz {
 			b.charAlpha[i] = byte(b.rng.Intn(95))
 		}
+		b.charAlphaLen = sz
 	}
-	t.data[t.pos] = b.charAlpha[b.rng.Intn(len(b.charAlpha))]
+	t.data[t.pos] = b.charAlpha[b.rng.Intn(b.charAlphaLen)]
 }

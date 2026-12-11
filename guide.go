@@ -252,7 +252,7 @@ func (g *guide) end(data []byte, log *choiceLog, ok bool) {
 			data = data[:used]
 		}
 	}
-	e := scored{data: slices.Clone(data), log: log}
+	e := scored{data: slices.Clone(data), log: log.clone()}
 	if len(g.corpus) < maxGuideCorpus {
 		g.corpus = append(g.corpus, e)
 	} else {

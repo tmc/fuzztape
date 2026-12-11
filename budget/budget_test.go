@@ -283,3 +283,66 @@ func TestAllocOverflow(t *testing.T) {
 		})
 	}
 }
+
+// TestAllocRunMatchesReplay verifies that fuzztape's own Run bookkeeping
+// (choice log, value reuse, swarm, genBias) does not inflate budget.Alloc
+// measurements relative to Exec/replay.
+func TestAllocRunMatchesReplay(t *testing.T) {
+	var sink []byte
+	m := fuzztape.Machine[int]{
+		MaxOps: 24,
+		Init: func(t *fuzztape.T) int {
+			// Tight ceiling: user ops allocate at most 24*128 = 3072 bytes.
+			// Replay (Exec) stays well under 8192 + 16*len(input); Run must too.
+			budget.Alloc(t, 16, 8192)
+			return 0
+		},
+		Ops: []fuzztape.Op[int]{
+			{
+				Name: "wide",
+				Apply: func(t *fuzztape.T, _ int) {
+					_ = t.IntN(1000)
+					_ = t.IntN(32)
+					sink = make([]byte, 128)
+					_ = sink
+				},
+			},
+			{
+				Name: "bytes",
+				Apply: func(t *fuzztape.T, _ int) {
+					_ = t.Bytes(8)
+					_ = fuzztape.StringASCII(6)(t.Tape)
+					sink = make([]byte, 128)
+					_ = sink
+				},
+			},
+			{
+				Name: "u64",
+				Apply: func(t *fuzztape.T, _ int) {
+					_ = t.Uint64()
+					sink = make([]byte, 128)
+					_ = sink
+				},
+			},
+		},
+	}
+	t.Chdir(t.TempDir())
+	m.Run(t, 80)
+}
+
+func BenchmarkMachineRun(b *testing.B) {
+	m := fuzztape.Machine[int]{
+		MaxOps: 24,
+		Init:   func(*fuzztape.T) int { return 0 },
+		Ops: []fuzztape.Op[int]{
+			{Name: "wide", Apply: func(t *fuzztape.T, _ int) { _ = t.IntN(1000); _ = t.IntN(32) }},
+			{Name: "bytes", Apply: func(t *fuzztape.T, _ int) { _ = t.Bytes(8); _ = fuzztape.StringASCII(6)(t.Tape) }},
+			{Name: "u64", Apply: func(t *fuzztape.T, _ int) { _ = t.Uint64() }},
+		},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		var tb testing.T
+		m.Run(&tb, 40)
+	}
+}

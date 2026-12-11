@@ -60,7 +60,7 @@ func (sw *swarmState) rerandomize() {
 // It returns false when all enabled ops are allowed or when none of the
 // currently When-enabled ops are in the swarm subset (falling back to the
 // tape's existing random bytes so When-guarded machines never get stuck).
-func swarmSelect[S any](sw *swarmState, ops []Op[S], enabled []int, total int) ([]byte, bool) {
+func swarmSelect[S any](sw *swarmState, ops []Op[S], enabled []int, total int, dst []byte) ([]byte, bool) {
 	subTotal := 0
 	for _, i := range enabled {
 		if i < len(sw.allowed) && sw.allowed[i] {
@@ -76,7 +76,7 @@ func swarmSelect[S any](sw *swarmState, ops []Op[S], enabled []int, total int) (
 		w := max(ops[i].Weight, 1)
 		if i < len(sw.allowed) && sw.allowed[i] {
 			if pick < w {
-				return encodeIntN(nil, uint64(total), uint64(base+pick))
+				return encodeIntN(dst, uint64(total), uint64(base+pick))
 			}
 			pick -= w
 		}

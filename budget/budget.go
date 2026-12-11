@@ -166,6 +166,9 @@ func (l *Ledger) imbalance() (leaked, unmatched string) {
 // input — negligible for [fuzztape.Machine.Run] and for targeted
 // fuzzing, but real at full fuzzing throughput. Enable it while hunting
 // the unbounded-allocation class, not in every machine forever.
+//
+// Allocations Run makes for its own bookkeeping can add a small residual
+// to what Alloc measures.
 func Alloc(t *fuzztape.T, perInputByte, overhead uint64) {
 	max := allocCeiling(perInputByte, overhead, uint64(t.Len()))
 	start := totalAlloc()

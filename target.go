@@ -302,7 +302,7 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 					bestOp = op
 				}
 			}
-			s.best[label] = scored{data: bestData, log: log, score: v, bestOp: bestOp}
+			s.best[label] = scored{data: bestData, log: log.clone(), score: v, bestOp: bestOp}
 			if (!ok || v > b.score) && log != nil && s.maxOps > 1 && s.opMutMask&opMutSplice != 0 {
 				s.recordOps(bestData, log)
 			}
@@ -340,7 +340,7 @@ func (s *search) observe(data []byte, log *choiceLog, scores map[string]float64)
 			}
 		}
 		if scheduleSplice {
-			s.splice = scored{data: data, log: log}
+			s.splice = scored{data: data, log: log.clone()}
 			s.splices = spliceRounds
 		}
 	}
@@ -480,7 +480,7 @@ func (s *search) step(label string) ([]byte, bool) {
 func (c *climb) observe(data []byte, log *choiceLog, score float64) {
 	switch {
 	case score > c.cur.score:
-		c.cur = scored{data: data, log: log, score: score}
+		c.cur = scored{data: data, log: log.clone(), score: score}
 		c.selectors = opSelectors(log)
 		c.i = min(c.i, len(log.choices)-1)
 		c.step = min(2*c.step, 1<<62)

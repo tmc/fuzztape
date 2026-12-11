@@ -661,6 +661,14 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		}
 	}
 
+	maxOps := m.MaxOps
+	if maxOps <= 0 {
+		maxOps = 64
+	}
+	if t.log != nil {
+		t.log.prealloc(len(t.Tape.data), maxOps)
+	}
+
 	e.mu.Lock()
 	e.phase, e.op = PhaseInit, -1
 	e.mu.Unlock()
@@ -680,10 +688,6 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		}()
 	}
 	h := e.health
-	maxOps := m.MaxOps
-	if maxOps <= 0 {
-		maxOps = 64
-	}
 	for step := range maxOps {
 		if t.Done() {
 			// Init consumed the whole input, or ran past it: no op
@@ -720,7 +724,8 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 				sw.rerandomize()
 			}
 			if p := t.Pos(); p < len(t.Tape.data) {
-				if enc, ok := swarmSelect(sw, m.Ops, enabled, total); ok && p+len(enc) <= len(t.Tape.data) {
+				var encBuf [9]byte
+				if enc, ok := swarmSelect(sw, m.Ops, enabled, total, encBuf[:0]); ok && p+len(enc) <= len(t.Tape.data) {
 					copy(t.Tape.data[p:], enc)
 				}
 			}

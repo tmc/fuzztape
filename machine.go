@@ -386,6 +386,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 	}
 	h := newHealth(m.Ops)
 	var fs failures
+	var scratch choiceLog
 	subtests := bool(*subtestsFlag) || hasSubtestPattern()
 	hunt(s, iters, func(i int, d []byte) (map[string]float64, *choiceLog, bool, bool) {
 		name := fmt.Sprintf("case%04d", i)
@@ -405,7 +406,8 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			}
 			return r.targets, log, r.Failure == nil, fs.more()
 		}
-		log := &choiceLog{swarm: sw, bias: bi, reuse: ru}
+		scratch.reset(sw, bi, ru)
+		log := &scratch
 		var ok bool
 		if g != nil {
 			g.begin()

@@ -52,7 +52,23 @@ func (r *valueReuse) op(t *Tape, name string) {
 	}
 	l := t.log
 	same := r.rng.Intn(2) == 0
-	var cands []region
+	n := 0
+	for k, s := range l.spans {
+		if s.depth != 0 || k == 0 && s.label == "Init" || s.end <= s.start+1 || s.end > len(l.choices) {
+			continue
+		}
+		if same && s.label != name {
+			continue
+		}
+		if l.choices[s.end-1].over {
+			continue
+		}
+		n++
+	}
+	if n == 0 {
+		return
+	}
+	pick := r.rng.Intn(n)
 	for k, s := range l.spans {
 		if s.depth != 0 || k == 0 && s.label == "Init" || s.end <= s.start+1 || s.end > len(l.choices) {
 			continue
@@ -64,10 +80,11 @@ func (r *valueReuse) op(t *Tape, name string) {
 		if last.over {
 			continue
 		}
-		cands = append(cands, region{first.off, last.off + last.n})
-	}
-	if len(cands) > 0 {
-		r.copyAt(t, cands[r.rng.Intn(len(cands))])
+		if pick == 0 {
+			r.copyAt(t, region{first.off, last.off + last.n})
+			return
+		}
+		pick--
 	}
 }
 
@@ -79,14 +96,24 @@ func (r *valueReuse) draw(t *Tape, kind choiceKind, bound uint64) {
 	if r.copying(t) || len(l.open) == 0 || r.rng.Intn(4) != 0 {
 		return
 	}
-	var cands []region
+	n := 0
 	for _, c := range l.choices {
 		if c.kind == kind && c.bound == bound && !c.over {
-			cands = append(cands, region{c.off, c.off + c.n})
+			n++
 		}
 	}
-	if len(cands) > 0 {
-		r.copyAt(t, cands[r.rng.Intn(len(cands))])
+	if n == 0 {
+		return
+	}
+	pick := r.rng.Intn(n)
+	for _, c := range l.choices {
+		if c.kind == kind && c.bound == bound && !c.over {
+			if pick == 0 {
+				r.copyAt(t, region{c.off, c.off + c.n})
+				return
+			}
+			pick--
+		}
 	}
 }
 
