@@ -39,9 +39,17 @@ func (v *shrinkValue) Set(s string) error {
 	return nil
 }
 
-// choiceBudget bounds the attempts the choice passes make before the byte
-// passes run as a fallback.
-const choiceBudget = 600
+// choiceBudget is how many attempts the choice passes may make without
+// finding a smaller input before the byte passes run as a fallback. Each
+// smaller input found renews it, up to choiceMaxAttempts in all: a long
+// failing input needs many small steps, each of which costs a few
+// hundred attempts to find, and a fixed budget stopped such inputs short
+// of a minimum the passes could reach (9, 14 and 7 ops where 4 suffice,
+// on a bank-account machine).
+const (
+	choiceBudget      = 600
+	choiceMaxAttempts = 20 * choiceBudget
+)
 
 // A choiceShrinker shrinks a failing input by editing the choices it
 // decodes to rather than its bytes. Each edit rewrites one choice, or
@@ -69,6 +77,9 @@ type choiceShrinker struct {
 	run      func(d []byte) (*choiceLog, bool)
 	attempts int
 	budget   int
+	// renew, when positive, is how many attempts each smaller input
+	// found allows after it, up to limit attempts in all.
+	renew, limit int
 }
 
 // A shrinkKey orders inputs for shrinking: fewer choices first, then the
@@ -129,8 +140,17 @@ func (s *choiceShrinker) try(d []byte) bool {
 	if !k.less(s.key) {
 		return false
 	}
-	s.data, s.log, s.key = d, log, k
+	s.accept(d, log, k)
 	return true
+}
+
+// accept makes d, which decodes as log to key k, the smallest input
+// found, and renews the attempt budget.
+func (s *choiceShrinker) accept(d []byte, log *choiceLog, k shrinkKey) {
+	s.data, s.log, s.key = d, log, k
+	if s.renew > 0 {
+		s.budget = max(s.budget, min(s.attempts+s.renew, s.limit))
+	}
 }
 
 // tryShorter runs d and keeps it only if it fails the same way and decodes
@@ -146,7 +166,7 @@ func (s *choiceShrinker) tryShorter(d []byte) bool {
 	if !ok || len(log.choices) >= len(s.key.values) {
 		return false
 	}
-	s.data, s.log, s.key = d, log, keyOf(log, d)
+	s.accept(d, log, keyOf(log, d))
 	return true
 }
 
@@ -170,7 +190,7 @@ func (s *choiceShrinker) shrink() []byte {
 		s.shiftPairs()
 		s.shiftSuffixes()
 		if !s.key.less(before) {
-			s.deleteAndRaise()
+			s.deleteAndAdjust()
 			if !s.key.less(before) {
 				break
 			}
@@ -297,108 +317,189 @@ func (s *choiceShrinker) deleteSpans() {
 	}
 }
 
-// deleteAndRaise deletes one span (or, when no inner spans exist, one
-// choice) and raises another integer choice in the same candidate, keeping
-// the edit only if it strictly reduces the choice count. This escapes local
-// minima where deleting an op alone breaks a threshold that raising a
-// remaining op's selector or argument restores — for example, shrinking
-// Add(1)×3 to Add(1), Add(2).
+// deleteAndAdjust deletes one top-level span — an op — or, when the
+// log has no spans, one choice, and changes what remains so that it
+// still fails, keeping the edit only if it strictly reduces the choice
+// count. This escapes local minima where deleting an op alone breaks the
+// failure and changing a remaining op restores it. It makes four sweeps,
+// each over every deletion, last to first, and stops at the first edit it
+// keeps, so that the cheaper passes run again:
 //
-// It runs only after the cheaper passes reach a fixed point, and bounds its
-// attempts per call so shrink-time overhead stays small.
-func (s *choiceShrinker) deleteAndRaise() {
-	if len(s.log.choices) < 2 || s.spent() {
+//  1. raise one integer choice within adjustWindow of the deletion to its
+//     maximum, which minimizeChoices then lowers: Add(1)×3 shrinks to
+//     Add(1), Add(2) by raising a selector, and four deposits whose sum
+//     must reach 50 lose one when another is raised;
+//  2. move one such choice by one either way: create, create, delete(2),
+//     create loses the first create when the delete's argument becomes 1;
+//  3. lower two choices within 2*adjustWindow after the deletion by one,
+//     as deleting the op that created an account renumbers both accounts
+//     a later transfer names: create(0) create(1) transfer(1, 2, 1)
+//     shrinks to create(1) transfer(0, 1, 1);
+//  4. write the deleted op's bytes over a sibling op (see moveSpans).
+//
+// It runs only after the cheaper passes reach a fixed point.
+func (s *choiceShrinker) deleteAndAdjust() {
+	if len(s.log.choices) < 2 {
 		return
 	}
-	const (
-		window      = 8
-		maxAttempts = 64
-	)
-	limit := min(s.budget, s.attempts+maxAttempts)
-	tryRange := func(delStart, delEnd int) bool {
-		if delEnd <= delStart || delEnd > len(s.log.choices) {
-			return false
+	var dels [][2]int
+	for k := len(s.log.spans) - 1; k >= 0; k-- {
+		sp := s.log.spans[k]
+		r := [2]int{sp.start, sp.end}
+		if sp.depth == 0 && sp.end > sp.start && !slices.Contains(dels, r) {
+			dels = append(dels, r)
 		}
-		if delStart == 0 && delEnd == len(s.log.choices) {
-			return false
+	}
+	if len(s.log.spans) <= 1 && len(s.log.choices) <= 16 {
+		for i := len(s.log.choices) - 1; i >= 0; i-- {
+			dels = append(dels, [2]int{i, i + 1})
 		}
-		delOff := s.log.choices[delStart].off
-		delEndOff := s.end(delEnd)
-
-		tryRaise := func(i int) bool {
-			c := s.log.choices[i]
-			if c.kind != intNChoice || c.n == 0 || c.value+1 >= c.bound {
-				return false
-			}
-			// Try max value first (hits the top op/bound in one attempt;
-			// minimizeChoices will then lower it), then value+1, and a
-			// midpoint for small-bound selectors.
-			maxV := c.bound - 1
-			var cands [3]uint64
-			nc := 0
-			cands[nc] = maxV
-			nc++
-			if c.value+1 < maxV {
-				cands[nc] = c.value + 1
-				nc++
-				if mid := c.value + (maxV-c.value)/2; mid > c.value+1 && mid < maxV {
-					cands[nc] = mid
-					nc++
+	}
+	for _, sweep := range []func(i, j int) bool{
+		func(i, j int) bool {
+			return s.deleteAdjusting(i, j, func(c choice) []uint64 { return []uint64{c.bound - 1} })
+		},
+		func(i, j int) bool {
+			return s.deleteAdjusting(i, j, func(c choice) []uint64 {
+				if c.value == 0 {
+					return []uint64{1}
 				}
+				return []uint64{c.value + 1, c.value - 1}
+			})
+		},
+		s.deleteLoweringPair,
+	} {
+		for _, r := range dels {
+			if s.spent() {
+				return
 			}
-			for _, v := range cands[:nc] {
-				if s.attempts >= limit || s.spent() {
-					return false
+			if sweep(r[0], r[1]) {
+				return
+			}
+		}
+	}
+	s.moveSpans()
+}
+
+// adjustWindow is how many choices either side of a deleted span
+// deleteAndAdjust considers changing.
+const adjustWindow = 4
+
+// deleteAdjusting tries deleting choices [i, j) with one integer choice
+// near them set to each of the values values returns for it. It reports
+// whether it kept such an edit.
+func (s *choiceShrinker) deleteAdjusting(i, j int, values func(choice) []uint64) bool {
+	if j <= i || j > len(s.log.choices) || i == 0 && j == len(s.log.choices) {
+		return false
+	}
+	delOff, delEnd := s.log.choices[i].off, s.end(j)
+	for dist := 1; dist <= adjustWindow; dist++ {
+		for _, at := range [2]int{i - dist, j - 1 + dist} {
+			if at < 0 || at >= len(s.log.choices) {
+				continue
+			}
+			c := s.log.choices[at]
+			if c.kind != intNChoice || c.n == 0 {
+				continue
+			}
+			for _, v := range values(c) {
+				if v == c.value || v >= c.bound || s.spent() {
+					continue
 				}
 				enc, ok := s.encode(s.data, c, v)
 				if !ok {
 					continue
 				}
 				var d []byte
-				if i < delStart {
-					d = slices.Concat(s.data[:c.off], enc, s.data[c.off+c.n:delOff], s.data[delEndOff:])
+				if at < i {
+					d = slices.Concat(s.data[:c.off], enc, s.data[c.off+c.n:delOff], s.data[delEnd:])
 				} else {
-					d = slices.Concat(s.data[:delOff], s.data[delEndOff:c.off], enc, s.data[c.off+c.n:])
+					d = slices.Concat(s.data[:delOff], s.data[delEnd:c.off], enc, s.data[c.off+c.n:])
 				}
 				if s.tryShorter(d) {
 					return true
 				}
 			}
-			return false
 		}
+	}
+	return false
+}
 
-		// Check choices just before the deleted range first, then just after.
-		for i := delStart - 1; i >= max(0, delStart-window) && s.attempts < limit && !s.spent(); i-- {
-			if tryRaise(i) {
-				return true
-			}
-		}
-		for i := delEnd; i < min(len(s.log.choices), delEnd+window) && s.attempts < limit && !s.spent(); i++ {
-			if tryRaise(i) {
-				return true
-			}
-		}
+// deleteLoweringPair tries deleting choices [i, j) with two of the
+// nonzero integer choices among the 2*adjustWindow after them each
+// lowered by one. It reports whether it kept such an edit.
+func (s *choiceShrinker) deleteLoweringPair(i, j int) bool {
+	if j <= i || j >= len(s.log.choices) || i == 0 && j == len(s.log.choices) {
 		return false
 	}
-
-	// First try deleting whole spans (ops, slice elements, generator draws),
-	// last to first.
-	for k := len(s.log.spans) - 1; k >= 0 && s.attempts < limit && !s.spent(); k-- {
-		if k >= len(s.log.spans) {
-			continue
-		}
-		sp := s.log.spans[k]
-		if tryRange(sp.start, sp.end) {
-			return
+	var near []int
+	for at := j; at < min(j+2*adjustWindow, len(s.log.choices)); at++ {
+		if c := s.log.choices[at]; c.kind == intNChoice && c.n > 0 && c.value > 0 {
+			near = append(near, at)
 		}
 	}
+	delOff, delEnd := s.log.choices[i].off, s.end(j)
+	for x, a := range near {
+		for _, b := range near[x+1:] {
+			if s.spent() {
+				return false
+			}
+			ca, cb := s.log.choices[a], s.log.choices[b]
+			ea, ok := s.encode(s.data, ca, ca.value-1)
+			if !ok {
+				continue
+			}
+			eb, ok := s.encode(s.data, cb, cb.value-1)
+			if !ok {
+				continue
+			}
+			d := slices.Concat(s.data[:delOff], s.data[delEnd:ca.off], ea, s.data[ca.off+ca.n:cb.off], eb, s.data[cb.off+cb.n:])
+			if s.tryShorter(d) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
-	// Fallback for unspanned compact logs: delete a single choice and raise
-	// a nearby choice.
-	if len(s.log.spans) <= 1 && len(s.log.choices) <= 16 {
-		for del := len(s.log.choices) - 1; del >= 0 && s.attempts < limit && !s.spent(); del-- {
-			if tryRange(del, del+1) {
-				return
+// moveSpans deletes one span and writes its bytes over a sibling span
+// near it, keeping the edit only if it strictly reduces the choice
+// count: it moves an op to where another was. This is the last sweep
+// of deleteAndAdjust. In put(0) put(1) pin(0) put(0) get(1) put(2)
+// put(3), which fails once three other keys evict the pinned 0, neither
+// put(1) nor get(1) can go alone, but put(1) can replace get(1).
+func (s *choiceShrinker) moveSpans() {
+	for k := len(s.log.spans) - 1; k >= 0 && !s.spent(); k-- {
+		a := s.log.spans[k]
+		if a.end <= a.start || a.end > len(s.log.choices) {
+			continue
+		}
+		n := 0
+		for dist := 1; n < 2*adjustWindow && (k-dist >= 0 || k+dist < len(s.log.spans)); dist++ {
+			for _, m := range [2]int{k - dist, k + dist} {
+				if m < 0 || m >= len(s.log.spans) || s.spent() {
+					continue
+				}
+				b := s.log.spans[m]
+				if b.depth != a.depth || b.end <= b.start || b.end > len(s.log.choices) || b.start < a.end && a.start < b.end {
+					continue
+				}
+				n++
+				ab := s.spanBytes(a)
+				if ab == nil {
+					continue
+				}
+				aOff, aEnd := s.log.choices[a.start].off, s.end(a.end)
+				bOff, bEnd := s.log.choices[b.start].off, s.end(b.end)
+				var d []byte
+				if b.start < a.start {
+					d = slices.Concat(s.data[:bOff], ab, s.data[bEnd:aOff], s.data[aEnd:])
+				} else {
+					d = slices.Concat(s.data[:aOff], s.data[aEnd:bOff], ab, s.data[bEnd:])
+				}
+				if s.tryShorter(d) {
+					return
+				}
 			}
 		}
 	}

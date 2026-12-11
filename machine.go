@@ -1231,6 +1231,7 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 			return log, attempt(d, nil, log)
 		}
 		if s, ok := newChoiceShrinker(data, choiceBudget, run); ok {
+			s.renew, s.limit = choiceBudget, choiceMaxAttempts
 			s.shrink()
 			// The byte passes run last, as a fallback, under the same
 			// rule: an edit is kept only if it is smaller in choice order.

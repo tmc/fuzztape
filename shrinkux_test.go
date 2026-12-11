@@ -9,10 +9,10 @@ import (
 	"testing"
 )
 
-// TestDeleteAndRaiseShrink checks that deleteAndRaise escapes local minima
+// TestDeleteAndAdjustShrink checks that deleteAndAdjust escapes local minima
 // where deleting an op alone breaks a threshold that raising a remaining
 // op's selector or argument restores: Add(1)×3 must shrink to 2 ops.
-func TestDeleteAndRaiseShrink(t *testing.T) {
+func TestDeleteAndAdjustShrink(t *testing.T) {
 	t.Run("weighted-selector", func(t *testing.T) {
 		type shop struct {
 			total, promised int
