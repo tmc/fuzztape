@@ -54,8 +54,8 @@ func TestReplayTokenRoundTrip(t *testing.T) {
 			}
 		})
 	}
-	got := rerunReplay("TestFoo/sub", 7, []byte{1})
-	wantTok := encodeReplayTokenFor("TestFoo/sub", 7, []byte{1})
+	got := rerunReplay("TestFoo/sub", 7, []byte{1}, nil)
+	wantTok := encodeReplayTokenFor("TestFoo/sub", 7, []byte{1}, nil)
 	if !strings.Contains(got, "-run '^TestFoo$/^sub$'") || !strings.Contains(got, "-fuzztape.replay="+wantTok) {
 		t.Errorf("rerunReplay = %q, want -run '^TestFoo$/^sub$' and -fuzztape.replay=%s", got, wantTok)
 	}

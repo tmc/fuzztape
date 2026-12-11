@@ -1,13 +1,16 @@
 package fuzztape
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"hash/fnv"
 	"os"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,30 +20,183 @@ const (
 	replayTokenPrefix  = "ft1_"
 	replayTokenVersion = 1
 
-	// replayFlagTestName marks that the token payload carries a length-prefixed
-	// user test path between the seed and the tape bytes. Tokens with flags == 0
-	// (legacy ft1_ tokens) omit the test path and replay against any test.
+	// The flags byte says which optional sections the payload carries.
+	// Each bit adds one section, in bit order, between the seed and the
+	// tape bytes; a decoder refuses a bit it does not know, so an older
+	// fuzztape rejects a newer token loudly rather than misread it. The
+	// version byte changes only if the layout of an existing field does.
+
+	// replayFlagTestName marks a token that carries the user test path,
+	// as uvarint(len) || path. A token without it replays in any test.
 	replayFlagTestName = 1 << 0
+
+	// replayFlagTrace marks a token that carries the op trace of the
+	// run that made it (see replayTrace). A token without it replays
+	// unverified.
+	replayFlagTrace = 1 << 1
+
+	replayFlagsKnown = replayFlagTestName | replayFlagTrace
 )
 
 var replayTokenCRC = crc32.MakeTable(crc32.Castagnoli)
 
-// encodeReplayTokenFor encodes seed, an optional user test identity (stripped
-// of fuzztape-internal subtest elements), and shrunk corpus bytes into a
-// replay token. When testName is non-empty, replayFlagTestName is set and the
-// test path is embedded between seed and data so replaying against a different
-// test fails loudly.
-func encodeReplayTokenFor(testName string, seed uint64, data []byte) string {
+// A replayToken is a decoded replay token.
+type replayToken struct {
+	seed  uint64
+	test  string       // user test path, or "" to replay in any test
+	trace *replayTrace // nil if the token carries none
+	data  []byte
+}
+
+// A replayTrace is what a token records of the run that made it, so
+// that replay can tell whether its bytes still mean the same thing.
+//
+// On the wire it is
+//
+//	table_be64 || uvarint(tableLen) || uvarint(len(names)) || names || uvarint(len(ops)) || ops
+//
+// where each name is uvarint(len) || bytes and each op is a uvarint
+// index into names.
+type replayTrace struct {
+	table    uint64   // opTableHash of the machine's Ops
+	tableLen int      // len of the machine's Ops
+	ops      []string // the op names the run selected, in order
+}
+
+// newReplayTrace returns the trace of a run of a machine with ops that
+// selected records.
+func newReplayTrace[S any](ops []Op[S], records []Record) *replayTrace {
+	tr := &replayTrace{table: opTableHash(ops), tableLen: len(ops), ops: make([]string, len(records))}
+	for i, r := range records {
+		tr.ops[i] = r.Name
+	}
+	return tr
+}
+
+// opTableHash returns the FNV-1a hash of the names and weights of ops,
+// in order: everything about the op table that decides which op a
+// selector byte picks, except When, which is code.
+func opTableHash[S any](ops []Op[S]) uint64 {
+	h := fnv.New64a()
+	var buf []byte
+	for _, op := range ops {
+		buf = binary.AppendUvarint(buf[:0], uint64(len(op.Name)))
+		buf = append(buf, op.Name...)
+		buf = binary.AppendUvarint(buf, uint64(max(op.Weight, 1)))
+		h.Write(buf)
+	}
+	return h.Sum64()
+}
+
+func (tr *replayTrace) append(b []byte) []byte {
+	b = binary.BigEndian.AppendUint64(b, tr.table)
+	b = binary.AppendUvarint(b, uint64(tr.tableLen))
+	var names []string
+	index := make(map[string]int)
+	for _, name := range tr.ops {
+		if _, ok := index[name]; !ok {
+			index[name] = len(names)
+			names = append(names, name)
+		}
+	}
+	b = binary.AppendUvarint(b, uint64(len(names)))
+	for _, name := range names {
+		b = binary.AppendUvarint(b, uint64(len(name)))
+		b = append(b, name...)
+	}
+	b = binary.AppendUvarint(b, uint64(len(tr.ops)))
+	for _, name := range tr.ops {
+		b = binary.AppendUvarint(b, uint64(index[name]))
+	}
+	return b
+}
+
+// A tokenReader reads the fields of a token payload, remembering the
+// first error.
+type tokenReader struct {
+	b   []byte
+	err error
+}
+
+func (r *tokenReader) uvarint(what string) uint64 {
+	if r.err != nil {
+		return 0
+	}
+	v, n := binary.Uvarint(r.b)
+	if n <= 0 {
+		r.err = fmt.Errorf("fuzztape: replay token invalid %s", what)
+		return 0
+	}
+	r.b = r.b[n:]
+	return v
+}
+
+// count reads a uvarint that counts items of at least one byte each.
+func (r *tokenReader) count(what string) int {
+	v := r.uvarint(what)
+	if r.err == nil && v > uint64(len(r.b)) {
+		r.err = fmt.Errorf("fuzztape: replay token invalid %s", what)
+		return 0
+	}
+	return int(v)
+}
+
+func (r *tokenReader) str(what string) string {
+	n := r.count(what)
+	if r.err != nil {
+		return ""
+	}
+	s := string(r.b[:n])
+	r.b = r.b[n:]
+	return s
+}
+
+func (r *tokenReader) trace() *replayTrace {
+	if len(r.b) < 8 {
+		r.err = fmt.Errorf("fuzztape: replay token invalid trace")
+		return nil
+	}
+	tr := &replayTrace{table: binary.BigEndian.Uint64(r.b)}
+	r.b = r.b[8:]
+	tr.tableLen = int(r.uvarint("trace"))
+	names := make([]string, r.count("trace"))
+	for i := range names {
+		names[i] = r.str("trace")
+	}
+	tr.ops = make([]string, r.count("trace"))
+	for i := range tr.ops {
+		j := r.uvarint("trace")
+		if r.err == nil && j >= uint64(len(names)) {
+			r.err = fmt.Errorf("fuzztape: replay token invalid trace")
+		}
+		if r.err != nil {
+			return nil
+		}
+		tr.ops[i] = names[j]
+	}
+	return tr
+}
+
+// encodeReplayTokenFor encodes seed and data into a token, with the
+// replayFlagTestName section if testName is not empty and the
+// replayFlagTrace section if tr is not nil.
+func encodeReplayTokenFor(testName string, seed uint64, data []byte, tr *replayTrace) string {
 	var flags byte
 	if testName != "" {
 		flags |= replayFlagTestName
 	}
-	buf := make([]byte, 0, 1+1+8+binary.MaxVarintLen64+len(testName)+binary.MaxVarintLen64+len(data)+4)
+	if tr != nil {
+		flags |= replayFlagTrace
+	}
+	buf := make([]byte, 0, 64+len(testName)+len(data))
 	buf = append(buf, replayTokenVersion, flags)
 	buf = binary.BigEndian.AppendUint64(buf, seed)
 	if testName != "" {
 		buf = binary.AppendUvarint(buf, uint64(len(testName)))
 		buf = append(buf, testName...)
+	}
+	if tr != nil {
+		buf = tr.append(buf)
 	}
 	buf = binary.AppendUvarint(buf, uint64(len(data)))
 	buf = append(buf, data...)
@@ -49,56 +205,84 @@ func encodeReplayTokenFor(testName string, seed uint64, data []byte) string {
 	return replayTokenPrefix + base64.RawURLEncoding.EncodeToString(buf)
 }
 
-// decodeReplayTokenFull decodes tok and also returns its embedded user test
-// identity (empty for legacy flags == 0 tokens).
-func decodeReplayTokenFull(tok string) (seed uint64, testName string, data []byte, err error) {
+// EncodeReplayToken returns a replay token for data, an input of m that
+// the test named test ran. Passed to go test as -fuzztape.replay, the
+// token makes [Machine.Run] or [Machine.Fuzz] in that test run data
+// once, with no search and no shrinking. test is a [testing.T.Name]
+// path; the subtests fuzztape itself adds, such as caseNNNN, are
+// dropped from it. An empty test makes a token that replays in any
+// test.
+//
+// EncodeReplayToken runs data again, as [Machine.Exec] does, and
+// records in the token the names of the ops it selected. Replay checks
+// that the input selects the same ops again, and fails the test if it
+// does not, so that a token cannot pass by replaying some other
+// sequence after the machine has changed. A machine that sets
+// [Machine.Bubble] must be called inside a synctest bubble, as for
+// Exec; outside one, the token records no ops and replays unverified.
+func (m Machine[S]) EncodeReplayToken(test string, data []byte) string {
+	var tr *replayTrace
+	if !m.Bubble || inBubble() {
+		tr = newReplayTrace(m.Ops, m.Exec(data).Records)
+	}
+	return encodeReplayTokenFor(userTestPath(test), 0, data, tr)
+}
+
+// DecodeReplayToken returns the test path and the input a replay token
+// carries. It reports an error if tok is not a token, is damaged, or
+// was made by a newer fuzztape in a format this one does not read.
+func DecodeReplayToken(tok string) (test string, data []byte, err error) {
+	rt, err := parseReplayToken(tok)
+	if err != nil {
+		return "", nil, err
+	}
+	return rt.test, rt.data, nil
+}
+
+// parseReplayToken decodes and validates tok.
+func parseReplayToken(tok string) (*replayToken, error) {
 	rest, ok := strings.CutPrefix(tok, replayTokenPrefix)
 	if !ok {
-		return 0, "", nil, fmt.Errorf("fuzztape: replay token missing %q prefix", replayTokenPrefix)
+		return nil, fmt.Errorf("fuzztape: replay token missing %q prefix", replayTokenPrefix)
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(rest)
 	if err != nil {
-		return 0, "", nil, fmt.Errorf("fuzztape: replay token invalid base64: %w", err)
+		return nil, fmt.Errorf("fuzztape: replay token invalid base64: %w", err)
 	}
 	// Minimum wire length: version (1) + flags (1) + seed (8) + dataLen (1) + crc (4).
 	const minLen = 1 + 1 + 8 + 1 + 4
 	if len(raw) < minLen {
-		return 0, "", nil, fmt.Errorf("fuzztape: replay token truncated (%d bytes)", len(raw))
+		return nil, fmt.Errorf("fuzztape: replay token truncated (%d bytes)", len(raw))
 	}
 	payload := raw[:len(raw)-4]
 	wantCRC := binary.BigEndian.Uint32(raw[len(raw)-4:])
 	if gotCRC := crc32.Checksum(payload, replayTokenCRC); gotCRC != wantCRC {
-		return 0, "", nil, fmt.Errorf("fuzztape: replay token checksum mismatch (got %08x, want %08x)", gotCRC, wantCRC)
+		return nil, fmt.Errorf("fuzztape: replay token checksum mismatch (got %08x, want %08x)", gotCRC, wantCRC)
 	}
 	if ver := payload[0]; ver != replayTokenVersion {
-		return 0, "", nil, fmt.Errorf("fuzztape: replay token unsupported version %d", ver)
+		return nil, fmt.Errorf("fuzztape: replay token unsupported version %d", ver)
 	}
 	flags := payload[1]
-	if flags&^replayFlagTestName != 0 {
-		return 0, "", nil, fmt.Errorf("fuzztape: replay token unsupported flags 0x%02x", flags)
+	if flags&^replayFlagsKnown != 0 {
+		return nil, fmt.Errorf("fuzztape: replay token unsupported flags 0x%02x (made by a newer fuzztape?)", flags)
 	}
-	seed = binary.BigEndian.Uint64(payload[2:10])
-	pos := 10
+	rt := &replayToken{seed: binary.BigEndian.Uint64(payload[2:10])}
+	r := &tokenReader{b: payload[10:]}
 	if flags&replayFlagTestName != 0 {
-		nameLen, n := binary.Uvarint(payload[pos:])
-		if n <= 0 || nameLen > uint64(len(payload)-pos-n) {
-			return 0, "", nil, fmt.Errorf("fuzztape: replay token invalid test name length")
-		}
-		pos += n
-		testName = string(payload[pos : pos+int(nameLen)])
-		pos += int(nameLen)
+		rt.test = r.str("test name length")
 	}
-	dataLen, n := binary.Uvarint(payload[pos:])
-	if n <= 0 {
-		return 0, "", nil, fmt.Errorf("fuzztape: replay token invalid data length")
+	if flags&replayFlagTrace != 0 {
+		rt.trace = r.trace()
 	}
-	body := payload[pos+n:]
-	if uint64(len(body)) != dataLen {
-		return 0, "", nil, fmt.Errorf("fuzztape: replay token data length mismatch (header %d, body %d)", dataLen, len(body))
+	dataLen := r.uvarint("data length")
+	if r.err != nil {
+		return nil, r.err
 	}
-	data = make([]byte, len(body))
-	copy(data, body)
-	return seed, testName, data, nil
+	if uint64(len(r.b)) != dataLen {
+		return nil, fmt.Errorf("fuzztape: replay token data length mismatch (header %d, body %d)", dataLen, len(r.b))
+	}
+	rt.data = bytes.Clone(r.b)
+	return rt, nil
 }
 
 // userTestPath strips fuzztape-internal subtest elements (caseNNNN,
@@ -208,33 +392,108 @@ func formatGoTestCommand(name, extraFlag string) string {
 
 // rerunReplay returns the go test command line that replays name (preserving
 // user subtests, package import path, and recorded build flags) with a replay
-// token carrying the user test identity, or outside a test binary the command
-// that reruns this program with FUZZTAPE_REPLAY set.
-func rerunReplay(name string, seed uint64, data []byte) string {
-	id := userTestPath(name)
-	tok := encodeReplayTokenFor(id, seed, data)
+// token carrying the user test identity and tr, or outside a test binary the
+// command that reruns this program with FUZZTAPE_REPLAY set.
+func rerunReplay(name string, seed uint64, data []byte, tr *replayTrace) string {
+	tok := encodeReplayTokenFor(userTestPath(name), seed, data, tr)
 	if !testing.Testing() {
 		return fmt.Sprintf("FUZZTAPE_REPLAY=%s %s", tok, os.Args[0])
 	}
 	return formatGoTestCommand(name, "-fuzztape.replay="+tok)
 }
 
-// runReplayToken decodes tok and executes a single case against m with
-// zero search and zero shrinking. If tok carries a test identity that differs
-// from t's user test path, runReplayToken reports an error and does not run m.
+// runReplayToken decodes tok and replays it against m in t.
 func (m Machine[S]) runReplayToken(t *testing.T, tok string, w *watchdog) {
 	t.Helper()
-	seed, tokenTest, data, err := decodeReplayTokenFull(tok)
+	rt, err := parseReplayToken(tok)
 	if err != nil {
 		t.Fatal(err)
 	}
-	curTest := userTestPath(t.Name())
-	if tokenTest != "" && tokenTest != curTest {
-		t.Errorf("fuzztape: replay token is for test %s, not %s", tokenTest, curTest)
+	if err := rt.checkTest(userTestPath(t.Name())); err != nil {
+		t.Error(err)
 		return
 	}
-	t.Logf("fuzztape: replaying token (seed %d, %d bytes)", seed, len(data))
+	m.replay(t, rt, w)
+}
+
+// checkTest reports an error if rt is for a test other than test.
+func (rt *replayToken) checkTest(test string) error {
+	if rt.test != "" && rt.test != test {
+		return fmt.Errorf("fuzztape: replay token is for test %s, not %s", rt.test, test)
+	}
+	return nil
+}
+
+// replay executes rt's input once against m in a subtest of t, with
+// zero search and zero shrinking, and then checks the ops it selected
+// against the trace rt carries.
+func (m Machine[S]) replay(t *testing.T, rt *replayToken, w *watchdog) {
+	t.Helper()
+	t.Logf("fuzztape: replaying token (seed %d, %d bytes)", rt.seed, len(rt.data))
+	var res Result
 	t.Run("replay", func(t *testing.T) {
-		m.runTape(t, data, true, nil, nil, w, nil, nil)
+		m.runTape(t, rt.data, true, nil, &res, w, nil, nil)
 	})
+	if rt.trace == nil {
+		t.Logf("fuzztape: replay not verified: the token records no op trace")
+		return
+	}
+	note, err := checkReplayTrace(rt.trace, m.Ops, res.Records)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	if note != "" {
+		t.Logf("fuzztape: %s", note)
+	}
+	t.Logf("fuzztape: replay verified: selected the token's %d ops", len(rt.trace.ops))
+}
+
+// checkReplayTrace reports an error unless records, the ops a replay
+// of a machine with ops selected, begin with the ops tr records. A
+// replay may select more: once a bug is fixed, the op that failed no
+// longer ends the sequence, and the input's remaining bytes, if any,
+// decode to more ops.
+//
+// It also returns a note, empty if ops has the names and weights the
+// token was made with, saying how the op table changed. A changed table
+// that still selects the token's ops is not an error: an op's own draws
+// read the same bytes whichever op table selected it.
+func checkReplayTrace[S any](tr *replayTrace, ops []Op[S], records []Record) (note string, err error) {
+	if opTableHash(ops) != tr.table {
+		note = fmt.Sprintf("the op table changed since the token was made: ops were added, removed, renamed, reordered or reweighted (%d ops then, %d now", tr.tableLen, len(ops))
+		have := make(map[string]bool)
+		for _, op := range ops {
+			have[op.Name] = true
+		}
+		var gone []string
+		for _, name := range tr.ops {
+			if !have[name] {
+				have[name] = true
+				gone = append(gone, strconv.Quote(name))
+			}
+		}
+		if len(gone) > 0 {
+			note += "; no op named " + strings.Join(gone, ", ")
+		}
+		note += ")"
+	}
+	n := len(tr.ops)
+	same := len(records) >= n
+	for i := 0; same && i < n; i++ {
+		same = records[i].Name == tr.ops[i]
+	}
+	if same {
+		return note, nil
+	}
+	got := make([]string, len(records))
+	for i, r := range records {
+		got[i] = r.Name
+	}
+	why := note
+	if why == "" {
+		why = "the op table is unchanged, so Init, an op's draws, or a When decodes the input differently now"
+	}
+	return note, fmt.Errorf("fuzztape: replay token incompatible: replayed a different sequence: the token selected %d ops [%s], this code selected %d [%s]; %s",
+		n, strings.Join(tr.ops, " "), len(got), strings.Join(got, " "), why)
 }

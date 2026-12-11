@@ -31,7 +31,7 @@ func TestReplayIntegrityRerunSubtests(t *testing.T) {
 			if !strings.Contains(gotSeed, tt.wantPkg) {
 				t.Errorf("rerun(%q) = %q, want package %q", tt.name, gotSeed, tt.wantPkg)
 			}
-			gotReplay := rerunReplay(tt.name, 42, []byte{1, 2})
+			gotReplay := rerunReplay(tt.name, 42, []byte{1, 2}, nil)
 			if !strings.Contains(gotReplay, "-run "+tt.wantRun) {
 				t.Errorf("rerunReplay(%q) = %q, want -run %s", tt.name, gotReplay, tt.wantRun)
 			}
@@ -45,28 +45,28 @@ func TestReplayIntegrityRerunSubtests(t *testing.T) {
 func TestReplayTokenLegacyAndIdentityRoundTrip(t *testing.T) {
 	// Legacy flags==0 token decodes with empty testName and replays anywhere.
 	legacy := encodeReplayToken(123, []byte{9, 8, 7})
-	seed, name, data, err := decodeReplayTokenFull(legacy)
+	rt, err := parseReplayToken(legacy)
 	if err != nil {
 		t.Fatalf("decode legacy token: %v", err)
 	}
-	if seed != 123 || name != "" || string(data) != string([]byte{9, 8, 7}) {
-		t.Fatalf("legacy decode = (%d, %q, %x), want (123, \"\", 090807)", seed, name, data)
+	if rt.seed != 123 || rt.test != "" || string(rt.data) != string([]byte{9, 8, 7}) {
+		t.Fatalf("legacy decode = (%d, %q, %x), want (123, \"\", 090807)", rt.seed, rt.test, rt.data)
 	}
 
 	// Identity-bearing token round-trips its stripped user test path.
-	scoped := encodeReplayTokenFor("TestX/raft", 456, []byte{1, 2})
-	seed, name, data, err = decodeReplayTokenFull(scoped)
+	scoped := encodeReplayTokenFor("TestX/raft", 456, []byte{1, 2}, nil)
+	rt, err = parseReplayToken(scoped)
 	if err != nil {
 		t.Fatalf("decode scoped token: %v", err)
 	}
-	if seed != 456 || name != "TestX/raft" || string(data) != string([]byte{1, 2}) {
-		t.Fatalf("scoped decode = (%d, %q, %x), want (456, \"TestX/raft\", 0102)", seed, name, data)
+	if rt.seed != 456 || rt.test != "TestX/raft" || string(rt.data) != string([]byte{1, 2}) {
+		t.Fatalf("scoped decode = (%d, %q, %x), want (456, \"TestX/raft\", 0102)", rt.seed, rt.test, rt.data)
 	}
 }
 
 func TestReplayTokenIdentityMismatch(t *testing.T) {
 	// Generate a token scoped to TestAlpha/raft via rerunReplay.
-	cmd := rerunReplay("TestAlpha/raft/case0002", 99, []byte{1, 2, 3})
+	cmd := rerunReplay("TestAlpha/raft/case0002", 99, []byte{1, 2, 3}, nil)
 	idx := strings.Index(cmd, "-fuzztape.replay=")
 	if idx < 0 {
 		t.Fatalf("rerunReplay missing -fuzztape.replay=: %q", cmd)

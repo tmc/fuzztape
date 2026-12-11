@@ -552,7 +552,11 @@ func (m Machine[S]) reportFailureWith(t *testing.T, seed uint64, data []byte, fo
 		}
 		t.Logf("fuzztape: op sequence (%d ops):\n\t%s", shrunkOps, strings.Join(formatRecordsWithStates(r.Records, r.states), "\n\t"))
 	}
-	replayCmd := rerunReplay(t.Name(), seed, data)
+	var tr *replayTrace
+	if hasReport {
+		tr = newReplayTrace(m.Ops, r.Records)
+	}
+	replayCmd := rerunReplay(t.Name(), seed, data, tr)
 	t.Logf("fuzztape: replay: %s", replayCmd)
 	if !shrunk {
 		t.Logf("fuzztape: failing input, not shrunk, %d bytes: %x", len(data), data)

@@ -19,17 +19,19 @@ func (m Machine[S]) reportFailure(t *testing.T, data []byte, found *Failure, w *
 	m.reportFailureWith(t, 0, data, found, -1, w)
 }
 
-// encodeReplayToken encodes seed and shrunk corpus bytes into a legacy
-// (flags == 0) self-contained, URL-safe, CRC-32C-checked replay token:
+// encodeReplayToken encodes seed and data into a token with no
+// optional sections, which replays in any test, unverified:
 //
 //	"ft1_" + base64.RawURLEncoding(version || 0 || seed_be64 || uvarint(len(data)) || data || crc32c_be32)
 func encodeReplayToken(seed uint64, data []byte) string {
-	return encodeReplayTokenFor("", seed, data)
+	return encodeReplayTokenFor("", seed, data, nil)
 }
 
-// decodeReplayToken decodes and validates a token produced by
-// encodeReplayToken or encodeReplayTokenFor.
+// decodeReplayToken returns the seed and input of tok.
 func decodeReplayToken(tok string) (seed uint64, data []byte, err error) {
-	seed, _, data, err = decodeReplayTokenFull(tok)
-	return seed, data, err
+	rt, err := parseReplayToken(tok)
+	if err != nil {
+		return 0, nil, err
+	}
+	return rt.seed, rt.data, nil
 }
