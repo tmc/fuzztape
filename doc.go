@@ -79,9 +79,9 @@ When a case fails, [Machine.Run] replays it to confirm that it fails,
 shrinks it by editing the choices it decoded to (op selections,
 integers, lengths, bytes), and saves the smallest input that still fails
 the same way. An input that does not fail again is saved unshrunk.
--fuzztape.shrink=bytes shrinks with the byte-level passes alone, an escape hatch for a machine the choice
-shrinker handles badly. With [Machine.Name] unset, Run saves under a
-directory named for the test.
+-fuzztape.shrink=bytes shrinks with the byte-level passes alone, an
+escape hatch for a machine the choice shrinker handles badly. With
+[Machine.Name] unset, Run saves under a directory named for the test.
 
 Under go test -short, when asked for more than 50 random cases,
 [Machine.Run] runs a fifth of them (at least 20, or [Health.MinCases]

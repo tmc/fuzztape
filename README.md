@@ -100,6 +100,11 @@ different kind. A passing case runs without a subtest of its own, so
 for it, such as `TestStack/case0042`, and `-fuzztape.subtests` runs
 every case in its own subtest.
 
+A failing `Run` also prints a replay token. `-fuzztape.replay=ft1_...`
+runs exactly that case again, with no search and no shrinking.
+`-fuzztape.shrink=bytes` shrinks with the byte passes alone, for a
+machine the default shrinker handles badly.
+
 Ops receive a `*fuzztape.T`: the tape they draw from and the failure
 reporting of the test running them. Report a violation with `t.Fatalf`,
 abandon an op that turns out not to apply with `t.Rejectf`, and assert
