@@ -117,9 +117,8 @@ Each addresses one way a stateful test can pass while testing nothing.
 ## Command
 
 `go test -fuzz` fuzzes exactly one target, in one package, per
-invocation; `go test -fuzz ./...` does not report that as an error, it
-silently fuzzes one arbitrary target forever. The `fuzztape` command is
-the loop that fixes it.
+invocation, and refuses a pattern that matches more. The `fuzztape`
+command is the loop that runs them all.
 
 ```sh
 go install github.com/tmc/fuzztape/cmd/fuzztape@latest
