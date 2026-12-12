@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.5.0 (2026-12-10)
+## v0.5.0 (2026-12-12)
 
 ### Upgrading from v0.4.0
 
@@ -94,7 +94,7 @@ Every behavior change an existing v0.4.0 user may notice:
 
   - Machine.Trace and Machine.Splits, deprecated in v0.4.0, remain in
     v0.5.0, although v0.4.0 said they would be removed in it. They will
-    be removed in v0.6.0. Use Machine.Exec.
+    be removed in v0.7.0. Use Machine.Exec.
 
 ### Changes
 
