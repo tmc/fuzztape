@@ -274,60 +274,20 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 // saves, and its draws report, to the test's artifact directory
 // ([testing.T.ArtifactDir]) as <hash>.tape.bin and <hash>.draws.txt.
 //
-// Under go test -short, Run cuts iters above 50 to a fifth, but to no
-// fewer than 20 or [Health] MinCases, and logs that it did. It still
-// replays every saved input.
-//
 // Once every random case has passed, Run logs a census of them and
 // makes the health checks [Machine.Health] configures, failing t if the
 // run tested too little; see [Health].
 //
-// The random inputs come from a fresh seed on every run: in Go most
-// repositories run no continuous -fuzz job, so repeated go test and CI
-// runs are where Run explores, and -count=N must not repeat identical
-// work. Run logs the seed with the go test command that reruns it;
-// -fuzztape.seed=N pins it. -fuzztape.seed=name derives the seed from
-// the test's name instead, so the test draws the same inputs on every
-// run, for a team that wants a deterministic gate on each change.
-// A program that is not a go test binary, such as one that runs its
-// tests through testing.Main, has no -fuzztape.seed flag; it takes the
-// same values from the FUZZTAPE_SEED environment variable.
-// A machine that calls [T.Target] gets mutants made from what earlier
-// cases decoded to, so for it a seed names the same cases only if it
-// decodes an input the same way every time, and only when every case
-// runs: a -test.run pattern selecting one case changes the mutants
-// after the cases it skips.
+// The random inputs come from a fresh seed on every run, which Run logs
+// with the go test command that reruns it. A machine that calls
+// [T.Target] gets mutants made from what earlier cases decoded to, so
+// for it a seed names the same cases only if it decodes an input the
+// same way every time, and only when every case runs: a -test.run
+// pattern selecting one case changes the mutants after the cases it
+// skips.
 //
-// A test binary compiled with -d=libfuzzer, as by
-//
-//	go test -gcflags=example.com/m/...=-d=libfuzzer
-//
-// has an edge counter for each branch of the packages it names, and
-// Run uses them with no option to set: it keeps each passing case that
-// reached an edge no earlier case did and spends part of its budget on
-// mutants of those. Name the test's own package in the pattern, not
-// only the code under test: code inlined into an uninstrumented package
-// has no counters. Do not name fuzztape, or use all=: fuzztape's search
-// would then chase its own coverage, and Run runs unguided rather than
-// do that. Past the Go releases fuzztape knows how to read the counters
-// of (go1.26 and go1.27), a binary built with -cover is guided by
-// [testing.Coverage] instead. Run says on its seed line when it is
-// guided, and logs a census of what guidance did; it logs why not when
-// the build asked for guidance and did not get it, and when another
-// guided Run in the process holds the counters, which are process-wide.
-// Built also with the -overlay cmd/fuzztape's test command writes, a
-// guided Run sees the operands of the integer and string comparisons
-// the instrumented code makes, and rewrites a choice that decoded to
-// one operand into the other, which reaches past a comparison with a
-// magic value that random inputs would never match.
-//
-// A guided and a plain build are different builds: under guidance a
-// seed names the same cases only for the same build flags, Go release
-// and a system under test that covers the same code for the same input,
-// so a guided Run's rerun command carries its -gcflags. What a case
-// does with its input never depends on guidance: replaying saved inputs
-// and shrinking read no counters, so a failure a guided Run saves
-// replays, with the same message, in a plain build.
+// The package documentation describes the -fuzztape flags, -short
+// scaling and coverage guidance.
 //
 // Replaying the corpus here is what keeps the two modes symmetric: a
 // failure found by Run is saved as a seed, and that seed is then
