@@ -96,7 +96,59 @@ Every behavior change an existing v0.4.0 user may notice:
     v0.5.0, although v0.4.0 said they would be removed in it. They will
     be removed in v0.7.0. Use Machine.Exec.
 
+### Packages and replay
+
+  - Machine.EncodeReplayToken executes the input again to record the
+    selected operations. DecodeReplayToken returns the test path and bytes.
+  - faults adds FailReadAfterOp and experimental Conn and FS wrappers.
+    The new crashfs package models power loss, torn writes and durability.
+  - Experimental packages under exp may change or disappear. prop.Check
+    checks a single-input property. gen and regexgen generate values.
+    steer.Run offers proposed inputs to the same search as Machine.Run.
+    extcoverage and exp/cmd/covgen connect foreign coverage to Go fuzzing.
+  - Use keyed Machine literals. Machine now contains private state.
+
 ### Changes
+
+  - `func (m Machine[S]) Shrink(data []byte, fails func(Result) bool) []byte`
+    shrinks an input without a testing.T.
+  - `func (t *T) Feature(kind string, key uint64)` reports a coverage
+    feature that guides Run's search like a new edge.
+  - `func (t *Tape) Remaining() []byte` and `func (t *Tape) Advance(n int)`
+    hand the unread input to a consumer outside the tape, such as a
+    subprocess or a C library, and consume what it used.
+  - `func (t *Trace) Assert(inv string) error` in tlaplus checks a state
+    predicate in every state a trace may be in, returning an
+    `*InvariantError`.
+
+  - **Replay tokens are verified.** A token records the op names its
+    run selected and a hash of the op table. A replay that selects
+    other ops fails the test as incompatible, instead of passing by
+    replaying some other sequence.
+  - **Rerun commands name the test and its build.** The rerun and
+    replay commands that Run and Fuzz print give the package path,
+    the -tags and -race the test binary was built with, and a -run
+    pattern for the full subtest path, as in
+    `go test -race example.com/m -run '^TestX$/^raft$' ...`. A replay
+    token records that test path, and replaying it in another test
+    fails ("replay token is for test X, not Y") instead of passing by
+    running some other test's machine.
+  - **Fuzz honors -fuzztape.replay** and prints a replay command for a
+    failing input.
+  - **-fuzztape.report=FILE** (or FUZZTAPE_REPORT, also in test
+    binaries) appends one JSON line per failure ("failure"), replay
+    verdict ("pass" or "rejected") and health check ("health"). See the
+    package documentation for the fields.
+  - A failing seed now logs a replay command, and seed and token
+    replays log their op sequence with states.
+  - **Shrinking reaches smaller results:** byte passes repeat to a
+    fixed point, op deletions that need a repair are tried, and a
+    shrunk input is confirmed with up to 16 replays when they are
+    cheap. Near its deadline the shrinker only deletes ops, so a shrink
+    cut off by the deadline still has no op it could drop alone.
+  - T.Feature records at most 1024 distinct keys of one kind.
+  - history.Read rejects a line carrying a field of the other line kind
+    instead of ignoring it.
 
   - **Replay tokens.** A failing Machine.Run prints a rerun command with
     -fuzztape.replay=ft1_..., a self-contained token holding the seed and
