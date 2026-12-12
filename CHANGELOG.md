@@ -135,17 +135,17 @@ Every behavior change an existing v0.4.0 user may notice:
     running some other test's machine.
   - **Fuzz honors -fuzztape.replay** and prints a replay command for a
     failing input.
-  - **-fuzztape.report=FILE** (or FUZZTAPE_REPORT, also in test
-    binaries) appends one JSON line per failure ("failure"), replay
-    verdict ("pass" or "rejected") and health check ("health"). See the
-    package documentation for the fields.
+  - With **-fuzztape.report=FILE** or FUZZTAPE_REPORT, Run
+    appends one JSON line per failure ("failure"), replay verdict
+    ("pass" or "rejected") and health check ("health"). Machine.Fuzz
+    writes no records. See the package documentation for the fields.
   - A failing seed now logs a replay command, and seed and token
     replays log their op sequence with states.
   - **Shrinking reaches smaller results:** byte passes repeat to a
     fixed point, op deletions that need a repair are tried, and a
     shrunk input is confirmed with up to 16 replays when they are
-    cheap. Near its deadline the shrinker only deletes ops, so a shrink
-    cut off by the deadline still has no op it could drop alone.
+    cheap. Near its deadline Run tries only op deletions. The deadline
+    can interrupt this pass while the input still has removable ops.
   - T.Feature records at most 1024 distinct keys of one kind.
   - history.Read rejects a line carrying a field of the other line kind
     instead of ignoring it.

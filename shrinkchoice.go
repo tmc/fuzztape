@@ -177,9 +177,8 @@ func (s *choiceShrinker) spent() bool { return s.attempts >= s.budget }
 
 // shrink runs the passes until a round improves nothing or the budget is
 // spent, and returns the smallest failing input found. Once s.late
-// reports the deadline near, it runs only deleteSpans, until that
-// deletes nothing, so that a shrink cut off by its deadline still has
-// no op it could drop alone.
+// reports the deadline near, it spends the remaining attempts on
+// deleteSpans. The deadline may interrupt a pass.
 func (s *choiceShrinker) shrink() []byte {
 	passes := []func(){
 		s.trim,
