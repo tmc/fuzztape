@@ -614,9 +614,11 @@ func (c *FS) SyncDir(dir string) error {
 // it, keeping the first 1+t.IntN(len-1) bytes; a torn one-byte write
 // is dropped. Once a truncate, or a write that extended its file when
 // issued, is dropped or torn, the file's later truncates and extending
-// writes are dropped and draw nothing. A truncate or directory operation draws t.IntN(2): 0
-// drops it and 1 applies it. An operation that Sync or SyncDir already
-// made durable draws nothing.
+// writes are dropped and draw nothing. Later overwrites still draw as
+// usual, but only bytes below the surviving file size can persist.
+// A truncate or directory operation draws t.IntN(2): 0 drops it and
+// 1 applies it. An operation that Sync or SyncDir already made durable
+// draws nothing.
 //
 // Remaining unsynced state is discarded, all open [File] handles
 // are invalidated (subsequent calls return [fs.ErrClosed]), and the
@@ -652,19 +654,28 @@ func (c *FS) Crash(t *fuzztape.T) {
 					continue
 				}
 			}
+			data := op.data
 			switch t.IntN(3) {
 			case 0:
-				// Dropped on power cut.
 				cut[op.ino] = cut[op.ino] || grows
-			case 1:
-				applyWrite(&c.durable, op.ino, op.off, op.data, op.mode)
+				continue
 			case 2:
 				cut[op.ino] = cut[op.ino] || grows
-				if len(op.data) > 1 {
-					n := 1 + t.IntN(len(op.data)-1)
-					applyWrite(&c.durable, op.ino, op.off, op.data[:n], op.mode)
+				if len(data) == 1 {
+					continue
 				}
+				data = data[:1+t.IntN(len(data)-1)]
 			}
+			// An overwrite can land beyond EOF if an earlier extension
+			// was lost. Draw the tear against the original write first.
+			if !grows && cut[op.ino] {
+				in := c.durable.inodes[op.ino]
+				if in == nil || op.off >= int64(len(in.data)) {
+					continue
+				}
+				data = data[:min(len(data), len(in.data)-int(op.off))]
+			}
+			applyWrite(&c.durable, op.ino, op.off, data, op.mode)
 		case pendingTruncate:
 			size[op.ino] = op.size
 			if cut[op.ino] {

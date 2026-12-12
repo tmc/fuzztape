@@ -902,3 +902,80 @@ func extractShrinkSummary(out string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// The first write or truncate sets the size seen by the second write.
+// Losing it must not let that overwrite restore bytes past the surviving
+// EOF. A last write to another file checks both isolation and draw order.
+func TestCrashFSOverwriteAfterCut(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		base     string
+		truncate bool
+		off      int64
+		tape     []byte
+		want     string
+	}{
+		{"dropped append", "", false, 4, []byte{0, 0, 1, 1}, ""},
+		{"torn append", "", false, 1, []byte{0, 2, 1, 1, 1}, "AB"},
+		{"lost truncate", "xx", true, 1, []byte{0, 0, 1, 1}, "xB"},
+		{"crossing EOF", "xxxxxx", false, 4, []byte{0, 0, 1, 1}, "xxxxBB"},
+		{"torn overwrite", "xxxxxx", false, 4, []byte{0, 0, 2, 2, 1}, "xxxxBB"},
+		{"in bounds", "xxxxxxxx", false, 4, []byte{0, 0, 1, 1}, "xxxxBBBB"},
+		{"later append skipped", "", false, 8, []byte{0, 0, 1}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := crashfs.New()
+			create := func(name, base string) *crashfs.File {
+				t.Helper()
+				f, err := c.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o644)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.Write([]byte(base)); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Sync(); err != nil {
+					t.Fatal(err)
+				}
+				return f
+			}
+			f := create("log", tt.base)
+			other := create("other", "")
+			if err := c.SyncDir("."); err != nil {
+				t.Fatal(err)
+			}
+			if tt.truncate {
+				if err := f.Truncate(8); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := f.WriteAt([]byte("AAAAAAAA"), 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteAt([]byte("BBBB"), tt.off); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := other.Write([]byte("C")); err != nil {
+				t.Fatal(err)
+			}
+			m := fuzztape.Machine[*crashfs.FS]{
+				Init:   func(*fuzztape.T) *crashfs.FS { return c },
+				Ops:    []fuzztape.Op[*crashfs.FS]{crashOp()},
+				MaxOps: 1,
+			}
+			r := m.Exec(append(tt.tape, 0)) // leave a sentinel unread
+			if r.Failure != nil || len(r.Splits) != 2 || r.Splits[1] != len(tt.tape) {
+				t.Fatalf("crash: failure %v, splits %v, want [0 %d]", r.Failure, r.Splits, len(tt.tape))
+			}
+			t.Logf("tape %x splits %v", tt.tape, r.Splits)
+			for name, want := range map[string]string{"log": tt.want, "other": "C"} {
+				got, err := fs.ReadFile(c, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != want {
+					t.Errorf("%s after crash = %q, want %q", name, got, want)
+				}
+			}
+		})
+	}
+}
