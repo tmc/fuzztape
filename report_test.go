@@ -377,6 +377,19 @@ func TestReportAppendParallel(t *testing.T) {
 	}
 }
 
+func TestRelSiteDownloadedToolchain(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "pkg", "mod")
+	root := filepath.Join(cache, "golang.org", "toolchain@v0.0.1-go1.27.0.linux-amd64")
+	for _, tt := range []struct{ file, want string }{
+		{filepath.Join(root, "src", "runtime", "panic.go"), "$GOROOT/src/runtime/panic.go:9"},
+		{filepath.Join(cache, "example.com", "m@v1.2.0", "x.go"), "example.com/m@v1.2.0/x.go:9"},
+	} {
+		if got := relSiteIn(tt.file+":9", root); got != tt.want {
+			t.Errorf("site for %q = %q, want %q", tt.file, got, tt.want)
+		}
+	}
+}
+
 func TestRelSite(t *testing.T) {
 	root := moduleRoot()
 	if root == "" {

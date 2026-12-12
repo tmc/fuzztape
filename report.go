@@ -215,6 +215,10 @@ var moduleRoot = sync.OnceValue(func() string {
 // "$GOROOT/", and any other file is its base name. A site that is not
 // an absolute path, such as one built with -trimpath, is returned as is.
 func relSite(site string) string {
+	return relSiteIn(site, runtime.GOROOT())
+}
+
+func relSiteIn(site, goroot string) string {
 	file, line := site, ""
 	if i := strings.LastIndexByte(site, ':'); i >= 0 {
 		file, line = site[:i], site[i:]
@@ -227,14 +231,15 @@ func relSite(site string) string {
 			return filepath.ToSlash(rel) + line
 		}
 	}
-	slash := filepath.ToSlash(file)
-	if _, after, ok := strings.Cut(slash, "/pkg/mod/"); ok {
-		return after + line
-	}
-	if goroot := runtime.GOROOT(); goroot != "" {
+	// A downloaded toolchain lives inside the module cache.
+	if goroot != "" {
 		if rel, err := filepath.Rel(goroot, file); err == nil && filepath.IsLocal(rel) {
 			return fmt.Sprintf("$GOROOT/%s%s", filepath.ToSlash(rel), line)
 		}
+	}
+	slash := filepath.ToSlash(file)
+	if _, after, ok := strings.Cut(slash, "/pkg/mod/"); ok {
+		return after + line
 	}
 	return filepath.Base(file) + line
 }
