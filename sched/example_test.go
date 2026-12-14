@@ -1,6 +1,7 @@
 package sched_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/tmc/fuzztape"
@@ -35,6 +36,17 @@ func Example() {
 			sched.SettleOp("settle", func(s *state) *sched.Scheduler { return s.sched }),
 		},
 	}
-	var t *testing.T
-	m.Run(t, 100)
+	withTest("Scheduler", func(t *testing.T) {
+		r := m.ExecTest(t, []byte{0, 0, 2})
+		if r.Failure != nil {
+			t.Fatal(r.Failure)
+		}
+		for _, op := range r.Records {
+			fmt.Println(op.Name)
+		}
+	})
+	// Output:
+	// inc
+	// inc
+	// settle
 }

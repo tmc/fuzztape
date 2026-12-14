@@ -80,6 +80,9 @@ var exampleT *testing.T // set only in the child
 func TestDocExample(t *testing.T) {
 	defer func() { exampleT = nil }()
 	switch os.Getenv("FUZZTAPE_SCHED_EXAMPLE") {
+	case "Scheduler":
+		exampleT = t
+		Example()
 	case "Explore":
 		exampleT = t
 		ExampleExplore()
