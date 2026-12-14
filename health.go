@@ -135,14 +135,25 @@ func (h *health) endCase() {
 }
 
 // summary is the one-line census Run logs whether or not a check fails.
-func (h *health) summary() string {
-	var sel, rej int
-	for i := range h.names {
-		sel += h.selected[i]
-		rej += h.rejected[i]
-	}
+func (c healthCounts) summary() string {
 	return fmt.Sprintf("%d cases: %d valid, %d rejected (%d with no op enabled), %d overrun; ops: %d selected, %d rejected",
-		h.cases, h.cases-h.rejectedCases-h.overrun, h.rejectedCases, h.stuck, h.overrun, sel, rej)
+		c.Cases, c.Valid, c.Rejected, c.NoOpEnabled, c.Overrun, c.OpsSelected, c.OpsRejected)
+}
+
+// counts returns the census the summary prints.
+func (h *health) counts() healthCounts {
+	c := healthCounts{
+		Cases:       h.cases,
+		Valid:       h.cases - h.rejectedCases - h.overrun,
+		Rejected:    h.rejectedCases,
+		NoOpEnabled: h.stuck,
+		Overrun:     h.overrun,
+	}
+	for i := range h.names {
+		c.OpsSelected += h.selected[i]
+		c.OpsRejected += h.rejected[i]
+	}
+	return c
 }
 
 // check returns one message per failed health check, in a fixed order.
@@ -280,9 +291,9 @@ func (h *health) table() string {
 // report logs the census and fails t for each failed check.
 func (h *health) report(t *testing.T, cfg Health) {
 	t.Helper()
-	rec := newHealthRecord(t, h.summary())
+	rec := newHealthRecord(t, h)
 	defer func() { writeReport(t, rec) }()
-	t.Logf("fuzztape: health: %s", h.summary())
+	t.Logf("fuzztape: health: %s", rec.Summary)
 	if h.filtered > 0 {
 		t.Logf("fuzztape: health: %d cases not run (excluded by -test.run) and not counted", h.filtered)
 	}

@@ -374,10 +374,11 @@ func TestReportHealth(t *testing.T) {
 	for _, tt := range []struct {
 		mode   string
 		failed bool
+		ops    []string
 	}{
-		{"fixed", false},
-		{"dead", true},
-		{"reject", true}, // stops early
+		{"fixed", false, []string{"deposit", "withdraw"}},
+		{"dead", true, []string{"inc", "never"}},
+		{"reject", true, []string{"no"}}, // stops early
 	} {
 		t.Run(tt.mode, func(t *testing.T) {
 			report := filepath.Join(t.TempDir(), "report.ndjson")
@@ -393,7 +394,49 @@ func TestReportHealth(t *testing.T) {
 			if tt.failed != (len(fs) > 0) || recs[0]["summary"] == "" {
 				t.Errorf("summary %q, failures %v", recs[0]["summary"], fs)
 			}
+			checkHealthCounts(t, recs[0], tt.ops)
 		})
+	}
+}
+
+// Check the wire names even for zero counts, and compare the totals
+// with both the summary and the counts for individual ops.
+func checkHealthCounts(t *testing.T, rec map[string]any, names []string) {
+	t.Helper()
+	count := func(m map[string]any, key string) int {
+		t.Helper()
+		n, ok := m[key].(float64)
+		if !ok || n < 0 || n != float64(int(n)) {
+			t.Fatalf("invalid %q in %v", key, m)
+		}
+		return int(n)
+	}
+	c, _ := rec["counts"].(map[string]any)
+	cases := count(c, "cases")
+	valid, rejected := count(c, "valid"), count(c, "rejected")
+	stuck, overrun := count(c, "no_op_enabled"), count(c, "overrun")
+	sel, rej := count(c, "ops_selected"), count(c, "ops_rejected")
+	want := fmt.Sprintf("%d cases: %d valid, %d rejected (%d with no op enabled), %d overrun; ops: %d selected, %d rejected",
+		cases, valid, rejected, stuck, overrun, sel, rej)
+	if rec["v"] != float64(1) || rec["summary"] != want || cases == 0 || valid+rejected+overrun != cases {
+		t.Errorf("inconsistent health record: %v", rec)
+	}
+	ops, _ := rec["ops"].([]any)
+	if len(ops) != len(names) {
+		t.Fatalf("ops = %v, want %v", ops, names)
+	}
+	var selected, rejectedOps int
+	for i, v := range ops {
+		op, _ := v.(map[string]any)
+		n, r := count(op, "selected"), count(op, "rejected")
+		if op["name"] != names[i] || count(op, "enabled") < n || count(op, "applied")+r != n {
+			t.Errorf("inconsistent counts for %s: %v", names[i], op)
+		}
+		selected += n
+		rejectedOps += r
+	}
+	if selected != sel || rejectedOps != rej {
+		t.Errorf("ops sum to %d selected and %d rejected, want %d and %d", selected, rejectedOps, sel, rej)
 	}
 }
 

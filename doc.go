@@ -164,6 +164,13 @@ A "health" record holds the census Run takes after its random cases
 pass:
 
   - "summary" (string): the census line Run logs.
+  - "counts" (object): the summary's numbers, as integers: "cases",
+    "valid", "rejected", "no_op_enabled", "overrun", "ops_selected"
+    and "ops_rejected".
+  - "ops" (array of objects): per op, in the Machine's order, its
+    "name" and, summed over cases, the steps at which its When held
+    ("enabled"), and the times it was "selected", "applied" or
+    "rejected" (called [T.Rejectf]).
   - "notes" (array of strings): observations that did not fail the
     test; omitted when there are none.
   - "failures" (array of strings): the checks that failed; omitted

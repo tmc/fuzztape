@@ -101,14 +101,36 @@ type rejectedRecord struct {
 // A healthRecord is a "health" line: the census Run takes after its
 // random cases pass, and the checks it failed.
 type healthRecord struct {
-	V        int      `json:"v"`
-	Kind     string   `json:"kind"` // "health"
-	Package  string   `json:"package,omitempty"`
-	Test     string   `json:"test"`
-	Summary  string   `json:"summary"`
-	Notes    []string `json:"notes,omitempty"`
-	Failures []string `json:"failures,omitempty"`
-	Failed   bool     `json:"failed"`
+	V        int          `json:"v"`
+	Kind     string       `json:"kind"` // "health"
+	Package  string       `json:"package,omitempty"`
+	Test     string       `json:"test"`
+	Summary  string       `json:"summary"`
+	Counts   healthCounts `json:"counts"`
+	Ops      []healthOp   `json:"ops"`
+	Notes    []string     `json:"notes,omitempty"`
+	Failures []string     `json:"failures,omitempty"`
+	Failed   bool         `json:"failed"`
+}
+
+// healthCounts is a health record's census: the numbers in its summary.
+type healthCounts struct {
+	Cases       int `json:"cases"`
+	Valid       int `json:"valid"`
+	Rejected    int `json:"rejected"`
+	NoOpEnabled int `json:"no_op_enabled"`
+	Overrun     int `json:"overrun"`
+	OpsSelected int `json:"ops_selected"`
+	OpsRejected int `json:"ops_rejected"`
+}
+
+// healthOp is one op's counts in a health record, summed over cases.
+type healthOp struct {
+	Name     string `json:"name"`
+	Enabled  int    `json:"enabled"`
+	Selected int    `json:"selected"`
+	Applied  int    `json:"applied"`
+	Rejected int    `json:"rejected"`
 }
 
 // reportEnabled reports whether a report file is set, so that callers
@@ -144,8 +166,27 @@ func newRejectedRecord(t *testing.T, tok string, err error) *rejectedRecord {
 	return &rejectedRecord{V: reportVersion, Kind: "rejected", Package: currentTestBuild().pkg, Test: userTestPath(t.Name()), Source: "replay", Token: tok, Reason: err.Error()}
 }
 
-func newHealthRecord(t *testing.T, summary string) *healthRecord {
-	return &healthRecord{V: reportVersion, Kind: "health", Package: currentTestBuild().pkg, Test: userTestPath(t.Name()), Summary: summary}
+func newHealthRecord(t *testing.T, h *health) *healthRecord {
+	counts := h.counts()
+	rec := &healthRecord{
+		V:       reportVersion,
+		Kind:    "health",
+		Package: currentTestBuild().pkg,
+		Test:    userTestPath(t.Name()),
+		Summary: counts.summary(),
+		Counts:  counts,
+	}
+	if !reportEnabled() {
+		return rec
+	}
+	rec.Ops = make([]healthOp, len(h.names))
+	for i, name := range h.names {
+		rec.Ops[i] = healthOp{
+			Name: name, Enabled: h.enabled[i], Selected: h.selected[i],
+			Applied: h.applied[i], Rejected: h.rejected[i],
+		}
+	}
+	return rec
 }
 
 // reportMu serializes this process's appends to the report file.
