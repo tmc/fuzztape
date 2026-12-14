@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.6.0 (unreleased)
+
+  - `Machine.ExecTest(t, data)` runs one input and returns its `Result`.
+    With `Bubble` set, it creates a synctest bubble. If the input leaves
+    a goroutine blocked, the result reports a cleanup failure unless
+    the input already failed.
+  - `Machine.OnExec` observes each execution by `Run`, `Fuzz` and `Replay`,
+    including seed and token replays and attempts to shrink a failure.
+    Copy any input bytes you keep.
+  - `Record.State` holds the state after the op, formatted with `%v`, for
+    seed and token replays and the result passed to `Machine.OnFailure`.
+    It is empty during search and shrinking and in results from `Exec`
+    and `ExecTest`. If you use unkeyed `Record` literals, name the fields.
+  - Version 1 health records in `-fuzztape.report` now include `counts`
+    for the totals and `ops` for each operation's enabled, selected,
+    applied and rejected counts, in machine order. The `summary` text
+    is unchanged.
+
 ## v0.5.0 (2026-12-12)
 
 ### Upgrading from v0.4.0
