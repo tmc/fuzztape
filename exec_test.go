@@ -652,3 +652,39 @@ func TestHelperSite(t *testing.T) {
 		t.Errorf("marked helper: both ops report site %q, want each op's call", a)
 	}
 }
+
+func TestExecTestBubble(t *testing.T) {
+	m := Machine[int]{
+		Bubble: true,
+		Init:   func(*T) int { return 0 },
+		Ops: []Op[int]{{Name: "wait", Apply: func(t *T, _ int) {
+			synctest.Wait() // panic outside a bubble, before sleeping
+			time.Sleep(time.Hour)
+		}}},
+	}
+	r := m.ExecTest(t, []byte{0})
+	if r.Failure != nil || len(r.Records) != 1 {
+		t.Fatalf("wait: records %v, failure %v", r.Records, r.Failure)
+	}
+
+	for _, tt := range []struct {
+		fail    bool
+		phase   Phase
+		message string
+	}{
+		{false, PhaseCleanup, "blocked"},
+		{true, PhaseApply, "first failure"},
+	} {
+		m.Ops[0] = Op[int]{Name: "leak", Apply: func(t *T, _ int) {
+			c := make(chan struct{})
+			go func() { <-c }()
+			if tt.fail {
+				t.Errorf("first failure")
+			}
+		}}
+		r := m.ExecTest(t, []byte{0})
+		if f := r.Failure; f == nil || f.Phase != tt.phase || f.Op != 0 || !strings.Contains(f.Message, tt.message) {
+			t.Errorf("leak (fail=%t): got %v, want %s (op 0) containing %q", tt.fail, f, tt.phase, tt.message)
+		}
+	}
+}

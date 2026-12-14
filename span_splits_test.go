@@ -75,3 +75,20 @@ func TestSpanSplice(t *testing.T) {
 		}
 	})
 }
+
+func TestExecTestSpanSplits(t *testing.T) {
+	m := spanOps(func(t *fuzztape.T) {
+		t.Span("outer", func() { spanByte(t) })
+	})
+	data := []byte{0, 7, 0, 8}
+	for _, bubble := range []bool{false, true} {
+		m.Bubble = bubble
+		r := m.ExecTest(t, data)
+		if r.Failure != nil || !slices.Equal(r.Splits, []int{0, 2, 4}) {
+			t.Fatalf("Bubble=%t: splits %v, failure %v, want [0 2 4], nil", bubble, r.Splits, r.Failure)
+		}
+		if got := splice.Delete(data, r.Splits, 0, 1); !bytes.Equal(got, []byte{0, 8}) {
+			t.Errorf("Bubble=%t: Delete = %v, want [0 8]", bubble, got)
+		}
+	}
+}

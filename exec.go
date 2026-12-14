@@ -243,9 +243,8 @@ func (r Result) hasApplied() bool {
 // Exec drives the same execution as [Machine.Run] and [Machine.Fuzz] — one
 // decoder, so an input means the same sequence however it is run — but it
 // creates no synctest bubble. A machine that sets [Machine.Bubble] must be
-// run inside a bubble the caller creates, or Exec fails it at [PhaseInit]:
-//
-//	synctest.Test(t, func(*testing.T) { res = m.Exec(data) })
+// run with [Machine.ExecTest] or inside a bubble the caller creates.
+// Otherwise Exec reports a [PhaseInit] failure.
 func (m Machine[S]) Exec(data []byte) Result {
 	if m.Bubble && !inBubble() {
 		return Result{Failure: &Failure{
@@ -258,6 +257,19 @@ func (m Machine[S]) Exec(data []byte) Result {
 	res := m.executeTape(New(data), &splits, nil, nil, "")
 	res.Splits = splits
 	return res
+}
+
+// ExecTest runs data as [Machine.Exec] does. If [Machine.Bubble] is set,
+// ExecTest runs the input in a new [synctest.Test] bubble. A goroutine
+// left blocked when the bubble exits causes a [PhaseCleanup] failure.
+// ExecTest returns failures in the result without failing t.
+func (m Machine[S]) ExecTest(t *testing.T, data []byte) (r Result) {
+	if !m.Bubble {
+		return m.Exec(data)
+	}
+	defer catchBubbleFailure(&r)
+	synctest.Test(t, func(*testing.T) { r = m.Exec(data) })
+	return r
 }
 
 // inBubble reports whether the calling goroutine is in a synctest bubble.

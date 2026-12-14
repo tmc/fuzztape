@@ -4,12 +4,28 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tmc/fuzztape"
 )
+
+// ExecTest runs a single input with virtual time.
+func ExampleMachine_ExecTest() {
+	withTest("ExecTest", func(t *testing.T) {
+		m := fuzztape.Machine[int]{
+			Bubble: true,
+			Init:   func(*fuzztape.T) int { return 0 },
+			Ops: []fuzztape.Op[int]{
+				{Name: "wait", Apply: func(*fuzztape.T, int) { time.Sleep(time.Second) }},
+			},
+		}
+		r := m.ExecTest(t, []byte{0})
+		fmt.Println(r.Records[0].Name, r.Failure)
+	})
+	// Output: wait <nil>
+}
 
 // Health sets how little a passing Run may test. Here drain never
 // applies, which Run would report as an op that never ran; listing it
@@ -107,10 +123,10 @@ func withTest(name string, f func(*testing.T), args ...string) {
 var exampleT *testing.T // set only in the child
 
 var docExamples = map[string]func(){
-	"Feature": ExampleT_Feature,
-	"Health":  ExampleHealth,
-
-	"Target": ExampleT_Target,
+	"ExecTest": ExampleMachine_ExecTest,
+	"Feature":  ExampleT_Feature,
+	"Health":   ExampleHealth,
+	"Target":   ExampleT_Target,
 }
 
 func TestDocExample(t *testing.T) {
