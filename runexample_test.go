@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tmc/fuzztape"
+	"github.com/tmc/fuzztape/corpus"
 )
 
 // ExecTest runs a single input with virtual time.
@@ -42,6 +43,34 @@ func ExampleMachine_OnExec() {
 		m.Replay(t, []byte{0, 7, 0, 8})
 	})
 	// Output: 00070008: 2 ops
+}
+
+// Run records the state after each op when replaying a saved input.
+// The random case that follows has no snapshots.
+func ExampleRecord_State() {
+	withTest("State", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		if _, err := corpus.Save("testdata/fuzz/FuzzPut", []byte{0, 7, 0, 8}); err != nil {
+			t.Fatal(err)
+		}
+		fuzztape.Machine[[]byte]{
+			Name: "FuzzPut",
+			Init: func(*fuzztape.T) []byte { return []byte{0} },
+			Ops: []fuzztape.Op[[]byte]{
+				{Name: "put", Apply: func(t *fuzztape.T, b []byte) { b[0] = t.Byte() }},
+			},
+			OnExec: func(_ []byte, r fuzztape.Result) {
+				for _, op := range r.Records {
+					if op.State != "" {
+						fmt.Println(op.Name, op.State)
+					}
+				}
+			},
+		}.Run(t, 1)
+	})
+	// Output:
+	// put [7]
+	// put [8]
 }
 
 // Health sets how little a passing Run may test. Here drain never
@@ -144,6 +173,7 @@ var docExamples = map[string]func(){
 	"Feature":  ExampleT_Feature,
 	"Health":   ExampleHealth,
 	"OnExec":   ExampleMachine_OnExec,
+	"State":    ExampleRecord_State,
 	"Target":   ExampleT_Target,
 }
 
