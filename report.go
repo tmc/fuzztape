@@ -115,7 +115,7 @@ type healthRecord struct {
 // can skip building records no one will read.
 func reportEnabled() bool { return *reportFile != "" }
 
-func newFailureRecord(t *testing.T, source string, f *Failure, records []Record, states []string, tok, replay string) *failureRecord {
+func newFailureRecord(t *testing.T, source string, f *Failure, records []Record, tok, replay string) *failureRecord {
 	rec := &failureRecord{
 		V:       reportVersion,
 		Kind:    "failure",
@@ -131,10 +131,7 @@ func newFailureRecord(t *testing.T, source string, f *Failure, records []Record,
 		rec.Site, rec.Panic = relSite(f.site), f.panicType
 	}
 	for i, r := range records {
-		rec.Ops[i] = reportOp{Name: r.Name, Args: r.Args, Outcome: r.Outcome.String(), Reason: r.Reason}
-		if i < len(states) {
-			rec.Ops[i].State = states[i]
-		}
+		rec.Ops[i] = reportOp{Name: r.Name, Args: r.Args, Outcome: r.Outcome.String(), Reason: r.Reason, State: r.State}
 	}
 	return rec
 }

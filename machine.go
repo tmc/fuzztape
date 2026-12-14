@@ -623,7 +623,7 @@ func (m Machine[S]) reportFailureWith(t *testing.T, seed uint64, data []byte, fo
 		if origOps > shrunkOps {
 			t.Logf("fuzztape: shrunk %d ops -> %d ops", origOps, shrunkOps)
 		}
-		t.Logf("fuzztape: op sequence (%d ops):\n\t%s", shrunkOps, strings.Join(formatRecordsWithStates(r.Records, r.states), "\n\t"))
+		t.Logf("fuzztape: op sequence (%d ops):\n\t%s", shrunkOps, strings.Join(formatRecordsWithStates(r.Records), "\n\t"))
 	}
 	tok := encodeReplayTokenFor(userTestPath(t.Name()), seed, data, nil)
 	if hasReport {
@@ -635,7 +635,7 @@ func (m Machine[S]) reportFailureWith(t *testing.T, seed uint64, data []byte, fo
 		if !hasReport || rf == nil {
 			rf = found
 		}
-		rec := newFailureRecord(t, "search", rf, r.Records, r.states, tok, replayCmd)
+		rec := newFailureRecord(t, "search", rf, r.Records, tok, replayCmd)
 		if saveErr == nil {
 			rec.Corpus = filepath.ToSlash(path)
 		}
@@ -774,7 +774,7 @@ func (m Machine[S]) replaySeeds(t *testing.T, w *watchdog) bool {
 			replayCmd := replayCommand(t.Name(), tok)
 			t.Logf("fuzztape: replay: %s", replayCmd)
 			if reportEnabled() && r.Failure != nil {
-				rec := newFailureRecord(t, "seed", r.Failure, r.Records, r.states, tok, replayCmd)
+				rec := newFailureRecord(t, "seed", r.Failure, r.Records, tok, replayCmd)
 				rec.Corpus = filepath.ToSlash(path)
 				writeReport(t, rec)
 			}
@@ -846,7 +846,7 @@ func (m Machine[S]) runTapeLog(t *testing.T, data []byte, stacks, logOps bool, s
 		if t.Failed() && logOps {
 			lines := applied
 			if log != nil && log.states {
-				lines = formatRecordsWithStates(out.Records, out.states)
+				lines = formatRecordsWithStates(out.Records)
 				if len(applied) > len(out.Records) {
 					// A panic outside an op adds a note no record carries.
 					lines = append(lines, applied[len(out.Records):]...)

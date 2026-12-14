@@ -48,6 +48,28 @@ func reportMachine(fixed bool) Machine[*reportAccount] {
 	}
 }
 
+func TestRecordState(t *testing.T) {
+	m := Machine[*reportAccount]{
+		Init: func(*T) *reportAccount { return new(reportAccount) },
+		Ops: []Op[*reportAccount]{{Name: "add", Apply: func(t *T, a *reportAccount) {
+			a.balance++
+			if a.balance == 2 {
+				t.Fatalf("stop")
+			}
+		}}},
+	}
+	data := []byte{0, 0}
+	r := m.exec1(data, nil, &choiceLog{states: true})
+	if len(r.Records) != 2 || r.Records[0].State != "balance=1" || r.Records[1].State != "balance=2" {
+		t.Errorf("states after add and Fatalf = %+v, want balance=1 and balance=2", r.Records)
+	}
+	for _, r := range []Result{m.Exec(data), m.ExecTest(t, data)} {
+		if len(r.Records) != 2 || r.Records[0].State != "" || r.Records[1].State != "" {
+			t.Errorf("single input = %+v, want two ops without states", r.Records)
+		}
+	}
+}
+
 // TestReportChild is run as a child process by the report tests. It
 // runs in the directory $FUZZTAPE_REPORT_DIR, so that a corpus file
 // one run saves is a seed the next run replays.
@@ -67,7 +89,7 @@ func TestReportChild(t *testing.T) {
 		m.Init = func(t *T) *reportAccount { inits++; return init(t) }
 		m.OnFailure = func(t *testing.T, data []byte, r Result) {
 			for i, rec := range r.Records {
-				t.Logf("ONFAILURE %d %s(%s)", i, rec.Name, rec.Args)
+				t.Logf("ONFAILURE %d %s(%s) state=%s", i, rec.Name, rec.Args, rec.State)
 			}
 		}
 		defer func() { t.Logf("INITS=%d", inits) }()
@@ -226,8 +248,8 @@ func TestReportRoundTrip(t *testing.T) {
 	if !strings.Contains(out, "replay: "+search.Replay) {
 		t.Errorf("log does not print the recorded replay command %q", search.Replay)
 	}
-	if !strings.Contains(out, fmt.Sprintf("ONFAILURE %d withdraw(%s)", len(search.Ops)-1, last.Args)) {
-		t.Errorf("OnFailure Result lacks arguments:\n%s", out)
+	if !strings.Contains(out, fmt.Sprintf("ONFAILURE %d withdraw(%s) state=%s", len(search.Ops)-1, last.Args, last.State)) {
+		t.Errorf("OnFailure Result lacks arguments or state:\n%s", out)
 	}
 
 	// The token decodes to an input that fails as recorded.

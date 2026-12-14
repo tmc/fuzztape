@@ -440,7 +440,7 @@ func (m Machine[S]) runReplayToken(t *testing.T, tok string, w *watchdog) {
 	case err != nil:
 		writeReport(t, newRejectedRecord(t, tok, err))
 	case res.Failure != nil:
-		writeReport(t, newFailureRecord(t, "replay", res.Failure, res.Records, res.states, tok, replayCommand(t.Name(), tok)))
+		writeReport(t, newFailureRecord(t, "replay", res.Failure, res.Records, tok, replayCommand(t.Name(), tok)))
 	case passed:
 		writeReport(t, newPassRecord(t, "replay", tok))
 	}

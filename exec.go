@@ -41,7 +41,7 @@ func (o Outcome) String() string {
 	}
 }
 
-// A Record is one selected operation in a [Machine.Exec] result.
+// A Record describes one selected operation in a [Result].
 type Record struct {
 	// Name is the selected operation's name.
 	Name string
@@ -56,6 +56,11 @@ type Record struct {
 	// particular, an op that failed through [T.Errorf] leaves it empty,
 	// because that failure is reported in [Result.Failure].
 	Reason string
+	// State is the state after the op, formatted with %v. It is recorded
+	// when replaying seeds and tokens and when preparing the result for
+	// [Machine.OnFailure]. It is empty during search and shrinking and
+	// in results from [Machine.Exec] and [Machine.ExecTest].
+	State string
 }
 
 // A Phase identifies the part of a machine that reported a failure.
@@ -222,7 +227,6 @@ type Result struct {
 	// last improved (-1 if in Init).
 	targets   map[string]float64
 	targetOps map[string]int
-	states    []string // post-op snapshots for failure reports
 }
 
 // hasApplied reports whether at least one op in r applied without being
@@ -581,14 +585,11 @@ func safeFormatState(s any) (out string) {
 
 // formatRecordsWithStates renders records with 0-based indices and their
 // post-op states, for the op sequence of a reported failure.
-func formatRecordsWithStates(records []Record, states []string) []string {
+func formatRecordsWithStates(records []Record) []string {
 	lines := formatRecords(records)
 	out := make([]string, len(lines))
 	for i, line := range lines {
-		var st string
-		if i < len(states) {
-			st = strings.TrimRight(states[i], "\r\n")
-		}
+		st := strings.TrimRight(records[i].State, "\r\n")
 		switch {
 		case st == "":
 			out[i] = fmt.Sprintf("%d: %s", i, line)
@@ -724,15 +725,21 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 	t.startSpan("Init")
 	s := m.Init(t)
 	t.closeSpans(0)
-	// stated counts the records with a state snapshot. An op that ended
-	// the sequence, by Fatalf or a panic, gets its state here.
-	stated := 0
+	// Snapshot the state after each op, including one that ends the
+	// sequence with Fatalf or a panic.
+	var snapshot func()
 	if t.log != nil && t.log.states {
-		defer func() {
+		stated := 0
+		snapshot = func() {
+			st := safeFormatState(s)
 			e.mu.Lock()
-			defer e.mu.Unlock()
-			if n := len(e.result.Records); stated < n {
-				e.result.states = append(e.result.states, safeFormatState(s))
+			e.record.State = st
+			e.mu.Unlock()
+			stated++
+		}
+		defer func() {
+			if stated < len(e.result.Records) {
+				snapshot()
 			}
 		}()
 	}
@@ -825,12 +832,8 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 			e.record.Reason = reason
 		}
 		e.mu.Unlock()
-		if t.log != nil && t.log.states {
-			st := safeFormatState(s)
-			e.mu.Lock()
-			e.result.states = append(e.result.states, st)
-			e.mu.Unlock()
-			stated++
+		if snapshot != nil {
+			snapshot()
 		}
 		if h != nil {
 			h.selected[idx]++

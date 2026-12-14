@@ -141,10 +141,9 @@ A "failure" record describes an input Run reports as failing:
     input panicked.
   - "ops" (array): the ops the input selected, each an object with
     "name", "args", "outcome" ("applied", "rejected" or "failed"),
-    "reason" and "state" (the state after the op, formatted with %v),
-    in addition to the fields of [Record]. "args", "reason" and "state" are omitted when
-    empty. The array is empty if there was no time to run the shrunk
-    input again.
+    "reason" and "state", as in [Record]. "args", "reason" and "state"
+    are omitted when empty. The array is empty if there was no time to
+    run the shrunk input again.
   - "shrunk_from" (number): the op count before shrinking; omitted
     unless shrinking removed ops, so never present in a seed or replay
     record.
