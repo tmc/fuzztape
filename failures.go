@@ -176,6 +176,9 @@ func (m Machine[S]) again(t *testing.T, name string, data []byte, w *watchdog, f
 	t.Run(name, func(t *testing.T) {
 		r = m.exec1(data, nil, log)
 		w.tick()
+		if m.OnExec != nil {
+			m.OnExec(data, r)
+		}
 		if r.Failure == nil {
 			return
 		}

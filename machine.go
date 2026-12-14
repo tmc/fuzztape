@@ -187,6 +187,15 @@ type Machine[S any] struct {
 	// r is the zero Result. [Machine.Fuzz] does not call OnFailure:
 	// go test minimizes and saves its own failures.
 	OnFailure func(t *testing.T, data []byte, r Result)
+	// OnExec, if non-nil, is called after each input executed by
+	// [Machine.Run], [Machine.Fuzz] or [Machine.Replay]. This includes
+	// seed and token replays and every attempt Run makes to shrink a
+	// failure. See [Record.State] for when snapshots are available.
+	//
+	// OnExec must not modify data or r. Copy any data you keep.
+	// [Machine.Exec], [Machine.ExecTest] and [Machine.Shrink] do not
+	// call OnExec.
+	OnExec func(data []byte, r Result)
 	steeringConfig
 }
 
@@ -721,6 +730,10 @@ func (m Machine[S]) execT(t *testing.T, data []byte, w *watchdog, splits *[]int,
 // non-nil. Run uses it for random cases that it runs without a subtest.
 func (m Machine[S]) execTHealth(t *testing.T, data []byte, w *watchdog, splits *[]int, h *health, log *choiceLog) (r Result) {
 	defer w.tick()
+	if m.OnExec != nil {
+		// Run after the exit check so the hook sees a blocked goroutine.
+		defer func() { m.OnExec(data, r) }()
+	}
 	if !m.Bubble {
 		return m.execute(data, splits, h, log, t.Name())
 	}
@@ -820,8 +833,11 @@ func (m Machine[S]) runTapeLog(t *testing.T, data []byte, stacks, logOps bool, s
 	// Registered first, so it runs last: the input has completed, for
 	// the watchdog's purposes, once everything else here has run.
 	defer w.tick()
-	if out == nil && log != nil && log.states {
+	if out == nil && (m.OnExec != nil || log != nil && log.states) {
 		out = new(Result)
+	}
+	if m.OnExec != nil {
+		defer func() { m.OnExec(data, *out) }()
 	}
 	var applied []string
 	defer func() {
@@ -933,6 +949,7 @@ func (m Machine[S]) runOpsMaybeBubbled(t *testing.T, data []byte, applied *[]str
 // same offsets. For a Bubble machine, use [Machine.ExecTest].
 // Splits will be removed in v0.7.0.
 func (m Machine[S]) Splits(t *testing.T, data []byte) []int {
+	m.OnExec = nil
 	var splits []int
 	t.Run("splits", func(t *testing.T) { m.runTape(t, data, false, &splits, nil, nil, nil, nil) })
 	return splits

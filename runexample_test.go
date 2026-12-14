@@ -27,6 +27,23 @@ func ExampleMachine_ExecTest() {
 	// Output: wait <nil>
 }
 
+// OnExec sees each input, including a replay.
+func ExampleMachine_OnExec() {
+	withTest("OnExec", func(t *testing.T) {
+		m := fuzztape.Machine[int]{
+			Init: func(*fuzztape.T) int { return 0 },
+			Ops: []fuzztape.Op[int]{
+				{Name: "read", Apply: func(t *fuzztape.T, _ int) { t.Byte() }},
+			},
+			OnExec: func(data []byte, r fuzztape.Result) {
+				fmt.Printf("%x: %d ops\n", data, len(r.Records))
+			},
+		}
+		m.Replay(t, []byte{0, 7, 0, 8})
+	})
+	// Output: 00070008: 2 ops
+}
+
 // Health sets how little a passing Run may test. Here drain never
 // applies, which Run would report as an op that never ran; listing it
 // in AllowUnapplied says that is expected.
@@ -126,6 +143,7 @@ var docExamples = map[string]func(){
 	"ExecTest": ExampleMachine_ExecTest,
 	"Feature":  ExampleT_Feature,
 	"Health":   ExampleHealth,
+	"OnExec":   ExampleMachine_OnExec,
 	"Target":   ExampleT_Target,
 }
 

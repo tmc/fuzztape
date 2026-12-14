@@ -84,15 +84,21 @@ func TestReportChild(t *testing.T) {
 	switch mode {
 	case "fail", "fixed":
 		m := reportMachine(mode == "fixed")
-		var inits int
+		var inits, execs, failing int
 		init := m.Init
 		m.Init = func(t *T) *reportAccount { inits++; return init(t) }
+		m.OnExec = func(data []byte, r Result) {
+			execs++
+			if r.Failure != nil {
+				failing++
+			}
+		}
 		m.OnFailure = func(t *testing.T, data []byte, r Result) {
 			for i, rec := range r.Records {
 				t.Logf("ONFAILURE %d %s(%s) state=%s", i, rec.Name, rec.Args, rec.State)
 			}
 		}
-		defer func() { t.Logf("INITS=%d", inits) }()
+		defer func() { t.Logf("INITS=%d EXECS=%d FAILING=%d", inits, execs, failing) }()
 		m.Run(t, 200)
 	case "dead":
 		m := Machine[*int]{
@@ -217,6 +223,9 @@ func TestReportRoundTrip(t *testing.T) {
 	if recs[0]["v"] != float64(1) || recs[0]["kind"] != "failure" {
 		t.Fatalf("record v, kind = %v, %v, want 1, failure", recs[0]["v"], recs[0]["kind"])
 	}
+	if execs, failing := checkOnExec(t, out); failing < 2 || execs <= failing {
+		t.Errorf("OnExec saw %d executions, %d failing, want passing cases and shrink attempts", execs, failing)
+	}
 	search := asFailure(t, recs[0])
 	if search.Source != "search" || search.Test != "TestReportChild" || search.Package != "github.com/tmc/fuzztape" {
 		t.Errorf("source, test, package = %q, %q, %q", search.Source, search.Test, search.Package)
@@ -282,8 +291,8 @@ func TestReportRoundTrip(t *testing.T) {
 		t.Errorf("replay source, token = %q, %q", replay.Source, replay.Token)
 	}
 	sameRecord(t, "replay", replay, search)
-	if !strings.Contains(out, "INITS=1\n") {
-		t.Errorf("want one execution: %s", out)
+	if execs, failing := checkOnExec(t, out); execs != 1 || failing != 1 {
+		t.Errorf("OnExec saw %d executions, %d failing, want one failing execution", execs, failing)
 	}
 	if !strings.Contains(out, "=> balance=") {
 		t.Errorf("replay log prints no post-op states:\n%s", out)
@@ -306,8 +315,8 @@ func TestReportRoundTrip(t *testing.T) {
 		t.Errorf("seed source, corpus, token = %q, %q, %q", seed.Source, seed.Corpus, seed.Token)
 	}
 	sameRecord(t, "seed", seed, search)
-	if !strings.Contains(out, "INITS=1\n") {
-		t.Errorf("want one execution: %s", out)
+	if execs, failing := checkOnExec(t, out); execs != 1 || failing != 1 {
+		t.Errorf("OnExec saw %d executions, %d failing, want one failing execution", execs, failing)
 	}
 	wantAll(t, out, "replay: "+seed.Replay, "=> balance=")
 
@@ -318,6 +327,9 @@ func TestReportRoundTrip(t *testing.T) {
 	out, ok = runReportChild(t, "fixed", dir, "-fuzztape.replay="+search.Token, "-fuzztape.report="+report)
 	if !ok {
 		t.Fatalf("replay of fixed machine failed:\n%s", out)
+	}
+	if execs, failing := checkOnExec(t, out); execs != 1 || failing != 0 {
+		t.Errorf("OnExec saw %d executions, %d failing, want one passing execution", execs, failing)
 	}
 	recs = readReport(t, report)
 	if len(recs) != 1 || recs[0]["kind"] != "pass" || recs[0]["source"] != "replay" || recs[0]["token"] != search.Token {
@@ -337,6 +349,23 @@ func sameRecord(t *testing.T, what string, got, want failureRecord) {
 			t.Errorf("%s op %d = %+v, want %+v", what, i, got.Ops[i], want.Ops[i])
 		}
 	}
+}
+
+// checkOnExec checks for one call of OnExec per call of Init.
+func checkOnExec(t *testing.T, out string) (execs, failing int) {
+	t.Helper()
+	_, counts, ok := strings.Cut(out, "INITS=")
+	if !ok {
+		t.Fatalf("missing execution counts:\n%s", out)
+	}
+	var inits int
+	if _, err := fmt.Sscanf(counts, "%d EXECS=%d FAILING=%d", &inits, &execs, &failing); err != nil {
+		t.Fatal(err)
+	}
+	if execs != inits {
+		t.Errorf("OnExec ran %d times, Init ran %d times", execs, inits)
+	}
+	return execs, failing
 }
 
 // TestReportHealth checks the health records of a passing and a
@@ -511,6 +540,7 @@ func TestReportFailuresAll(t *testing.T) {
 	if ok {
 		t.Fatalf("failing machine passed:\n%s", out)
 	}
+	checkOnExec(t, out)
 	recs := readReport(t, report)
 	if len(recs) != 1 || recs[0]["kind"] != "failure" {
 		t.Errorf("records = %v, want one failure", recs)

@@ -688,3 +688,52 @@ func TestExecTestBubble(t *testing.T) {
 		}
 	}
 }
+
+func TestOnExecReplay(t *testing.T) {
+	data := []byte{0, 7, 0, 8}
+	calls := 0
+	m := Machine[int]{
+		Init: func(*T) int { return 0 },
+		Ops:  []Op[int]{{Name: "read", Apply: func(t *T, _ int) { t.Byte() }}},
+		OnExec: func(got []byte, r Result) {
+			calls++
+			if !bytes.Equal(got, data) || r.Failure != nil || len(r.Records) != 2 {
+				t.Errorf("OnExec(%v, %+v), want %v and two ops", got, r, data)
+			}
+		},
+	}
+	m.Exec(data)
+	m.ExecTest(t, data)
+	m.Shrink(data, nil)
+	m.Trace(t, data)
+	m.Splits(t, data)
+	if calls != 0 {
+		t.Fatalf("OnExec called %d times before Replay", calls)
+	}
+	m.Replay(t, data)
+	if calls != 1 {
+		t.Errorf("OnExec called %d times after Replay, want 1", calls)
+	}
+}
+
+func TestOnExecBubble(t *testing.T) {
+	var seen []Phase
+	m := Machine[int]{
+		Bubble: true,
+		Init:   func(*T) int { return 0 },
+		Ops: []Op[int]{{Name: "leak", Apply: func(*T, int) {
+			c := make(chan struct{})
+			go func() { <-c }()
+		}}},
+		OnExec: func(_ []byte, r Result) {
+			if r.Failure == nil {
+				t.Fatal("OnExec ran before the bubble exit check")
+			}
+			seen = append(seen, r.Failure.Phase)
+		},
+	}
+	m.execT(t, []byte{0}, nil, nil, nil)
+	if !slices.Equal(seen, []Phase{PhaseCleanup}) {
+		t.Errorf("OnExec saw %v, want one cleanup failure", seen)
+	}
+}
