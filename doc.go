@@ -103,15 +103,16 @@ it. Three flags change that:
     ops are renamed, reordered or reweighted.
 
 -fuzztape.report=FILE appends one JSON object per line to FILE for a
-tool to read instead of the test log. [Machine.Run] writes them.
-[Machine.Fuzz] writes none, not even
-for a failing input or a -fuzztape.replay token. A relative FILE is
+tool to read instead of the test log. [Machine.Run] writes records,
+including when called by exp/prop.Check. [Machine.Fuzz] writes none,
+even for a failing input or a -fuzztape.replay token. A relative FILE is
 resolved in the package directory, where go test runs each test binary,
 so give an absolute one when testing several packages; their binaries
 append to it without interleaving lines. FUZZTAPE_REPORT sets the file
-in test binaries too, so that go test ./... can report from packages
-that do not import fuzztape and so reject the flag. Fields may be
-added; "v" changes only if an existing field changes meaning.
+in test binaries too. Use it with go test -count=1 ./... when some
+packages do not import fuzztape and would reject the flag. The -count=1
+forces cached tests to run again. Readers should ignore unknown fields.
+The version "v" changes only if an existing field changes meaning.
 
 Every record has these fields:
 
@@ -254,6 +255,11 @@ testing nothing.
     gap.
   - tlaplus checks a recorded execution against a TLA+ specification,
     for contracts that allow more than one correct state.
+
+The experimental packages under exp may change or disappear.
+Use exp/prop for single-input properties, exp/gen and exp/regexgen
+for generators, exp/steer to propose inputs during a search, and
+exp/extcoverage and exp/cmd/covgen to feed foreign coverage to go test -fuzz.
 
 Command fuzztape runs every fuzz target in a module, which go test
 cannot: -fuzz takes one target in one package per invocation. Its test

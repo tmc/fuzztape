@@ -70,7 +70,16 @@ Both entry points share one corpus: a failure found by `Run` is shrunk
 and saved as a seed input, and `Run` replays the saved corpus before its
 random cases, so a bug found either way is checked by both. Setting
 `Machine.Bubble` runs each case inside a `testing/synctest` bubble,
-which makes every case a goroutine-leak check as well.
+which makes every case a goroutine-leak check as well. To run one input
+with the same bubble setting, call `r := m.ExecTest(t, data)` and check
+`r.Failure`. The result gives whole-operation boundaries in `r.Splits`.
+
+Set `Machine.OnExec` to observe each input executed by `Run`, `Fuzz` or
+`Replay`, including shrink attempts by `Run`. Copy any input you keep.
+`Exec`, `ExecTest` and `Shrink` do not call the hook. `Record.State` gives
+the state after each op during seed and token replay and in the result
+prepared for `Machine.OnFailure`. It is empty during search and shrinking
+and in results from `Exec` and `ExecTest`.
 
 When a case fails, `Run` replays it to confirm the failure, shrinks it
 by editing the choices it decoded to (op selections, integers, lengths,
@@ -89,7 +98,7 @@ replays every saved input.
 that reruns it:
 
 ```
-fuzztape: seed 42 (rerun: go test -run '^TestStack$' -fuzztape.seed=42)
+fuzztape: seed 42 (rerun: go test example.com/stack -run '^TestStack$' -fuzztape.seed=42)
 ```
 
 `-fuzztape.seed=name` derives the seed from the test name instead, so a
@@ -108,8 +117,12 @@ reordering them.
 machine the default shrinker handles badly. `-fuzztape.report=FILE`
 appends a JSON line for each failure `Run` reports, each replay token
 it runs and each health check, for tools that would otherwise parse the
-log. `Fuzz` writes no records. The package documentation describes the
-records and their fields.
+log. In a version 1 health record, `counts` holds the case and op totals
+and `ops` gives counts for each op in machine order. In a failure record,
+`ops` describes the steps of that execution. `Fuzz` writes no records.
+To collect reports from several packages, set `FUZZTAPE_REPORT` to an
+absolute path and run `go test -count=1 ./...`.
+See the [package documentation](doc.go) for the record format.
 
 Ops receive a `*fuzztape.T`: the tape they draw from and the failure
 reporting of the test running them. Report a violation with `t.Fatalf`,
@@ -163,8 +176,8 @@ Each addresses one way a stateful test can pass while testing nothing.
   answers, such as what a log may hold after a crash, stated as the
   spec's next-state relation instead of a hand-written search.
 
-Experimental packages, with no compatibility promise, live in
-[fuzztape-exp](https://github.com/tmc/fuzztape-exp).
+Additional experimental packages and test drivers live in
+[fuzztape-ext](https://github.com/tmc/fuzztape-ext).
 
 ## Command
 
