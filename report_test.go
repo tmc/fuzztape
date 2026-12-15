@@ -653,3 +653,41 @@ func TestReportRelativeFile(t *testing.T) {
 		t.Error("report written in the directory the test changed to")
 	}
 }
+
+// TestReplaySeedsCorpusErrors checks that Run fails, rather than passing
+// without replaying them, when its saved seeds cannot be read.
+func TestReplaySeedsCorpusErrors(t *testing.T) {
+	corpus := filepath.Join("testdata", "fuzz", "TestReportChild")
+	tests := []struct {
+		name string
+		path string // under the corpus's parent; a trailing slash makes a directory
+		pass bool
+		want string
+	}{
+		{"file for directory", "TestReportChild", false, corpus},
+		{"malformed seed", "TestReportChild/bad", false, filepath.Join(corpus, "bad")},
+		{"subdirectory", "TestReportChild/sub/", true, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, filepath.Dir(corpus), filepath.FromSlash(tt.path))
+			var err error
+			if strings.HasSuffix(tt.path, "/") {
+				err = os.MkdirAll(path, 0o777)
+			} else if err = os.MkdirAll(filepath.Dir(path), 0o777); err == nil {
+				err = os.WriteFile(path, []byte("not a corpus file\n"), 0o666)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, ok := runReportChild(t, "fixed", dir, "-fuzztape.seed=1")
+			if ok != tt.pass {
+				t.Fatalf("passed = %v, want %v:\n%s", ok, tt.pass, out)
+			}
+			if tt.want != "" && !strings.Contains(out, tt.want) {
+				t.Errorf("output does not mention %q:\n%s", tt.want, out)
+			}
+		})
+	}
+}
