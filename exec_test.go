@@ -763,3 +763,45 @@ func TestFormatRecordsWithStates(t *testing.T) {
 		})
 	}
 }
+
+func TestRejectfOutsideOp(t *testing.T) {
+	tests := []struct {
+		name  string
+		init  func(*T) *int
+		check func(*T, *int)
+		phase Phase
+		where string
+	}{
+		{
+			name:  "init",
+			init:  func(t *T) *int { t.Rejectf("no"); return nil },
+			phase: PhaseInit,
+			where: "in Init",
+		},
+		{
+			name: "check",
+			init: func(*T) *int { return new(int) },
+			check: func(t *T, n *int) {
+				if *n > 0 {
+					t.Rejectf("no")
+				}
+			},
+			phase: PhaseCheck,
+			where: "in Check after inc",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := Machine[*int]{
+				Init:  tt.init,
+				Check: tt.check,
+				Ops:   []Op[*int]{{Name: "inc", Apply: func(_ *T, n *int) { *n++ }}},
+			}
+			r := m.Exec(make([]byte, 16))
+			want := "fuzztape: Rejectf called outside an op, " + tt.where
+			if r.Failure == nil || r.Failure.Phase != tt.phase || r.Failure.Message != want {
+				t.Fatalf("Failure = %+v, want %s failure %q", r.Failure, tt.phase, want)
+			}
+		})
+	}
+}
