@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,8 +83,8 @@ func TestReportChild(t *testing.T) {
 		t.Chdir(dir)
 	}
 	switch mode {
-	case "fail", "fixed":
-		m := reportMachine(mode == "fixed")
+	case "fail", "fixed", "few":
+		m := reportMachine(mode != "fail")
 		var inits, execs, failing int
 		init := m.Init
 		m.Init = func(t *T) *reportAccount { inits++; return init(t) }
@@ -99,7 +100,11 @@ func TestReportChild(t *testing.T) {
 			}
 		}
 		defer func() { t.Logf("INITS=%d EXECS=%d FAILING=%d", inits, execs, failing) }()
-		m.Run(t, 200)
+		n := 200
+		if mode == "few" {
+			n = 10
+		}
+		m.Run(t, n)
 	case "dead":
 		m := Machine[*int]{
 			Init: func(*T) *int { return new(int) },
@@ -297,6 +302,11 @@ func TestReportRoundTrip(t *testing.T) {
 	if !strings.Contains(out, "=> balance=") {
 		t.Errorf("replay log prints no post-op states:\n%s", out)
 	}
+	// The token Run printed carries the ops it selected, so the replay
+	// checks that it selected the same ones.
+	if want := fmt.Sprintf("replay verified: selected the token's %d ops", len(search.Ops)); !strings.Contains(out, want) {
+		t.Errorf("replay log lacks %q:\n%s", want, out)
+	}
 
 	// The saved input now fails as a seed.
 	if err := os.Remove(report); err != nil {
@@ -375,10 +385,12 @@ func TestReportHealth(t *testing.T) {
 		mode   string
 		failed bool
 		ops    []string
+		notes  []any
 	}{
-		{"fixed", false, []string{"deposit", "withdraw"}},
-		{"dead", true, []string{"inc", "never"}},
-		{"reject", true, []string{"no"}}, // stops early
+		{"fixed", false, []string{"deposit", "withdraw"}, nil},
+		{"few", false, []string{"deposit", "withdraw"}, []any{"checks skipped: 10 cases, fewer than MinCases 20"}},
+		{"dead", true, []string{"inc", "never"}, nil},
+		{"reject", true, []string{"no"}, nil}, // stops early
 	} {
 		t.Run(tt.mode, func(t *testing.T) {
 			report := filepath.Join(t.TempDir(), "report.ndjson")
@@ -393,6 +405,9 @@ func TestReportHealth(t *testing.T) {
 			fs, _ := recs[0]["failures"].([]any)
 			if tt.failed != (len(fs) > 0) || recs[0]["summary"] == "" {
 				t.Errorf("summary %q, failures %v", recs[0]["summary"], fs)
+			}
+			if notes, _ := recs[0]["notes"].([]any); !slices.Equal(notes, tt.notes) {
+				t.Errorf("notes = %q, want %q", notes, tt.notes)
 			}
 			checkHealthCounts(t, recs[0], tt.ops)
 		})

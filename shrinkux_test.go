@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -136,7 +137,8 @@ func TestFailureReportOrderAndReplayToken(t *testing.T) {
 	}
 
 	// Run 1: seed=1 fails with 3 ops and shrinks to 2 ops.
-	cmd := exec.Command(os.Args[0], "-test.v", "-test.run", "^TestFailureReportOrderAndReplayToken$", "-fuzztape.seed=1")
+	report := filepath.Join(t.TempDir(), "report.ndjson")
+	cmd := exec.Command(os.Args[0], "-test.v", "-test.run", "^TestFailureReportOrderAndReplayToken$", "-fuzztape.seed=1", "-fuzztape.report="+report)
 	cmd.Env = append(os.Environ(), "FUZZTAPE_REPORT_CHILD=1")
 	raw, err := cmd.CombinedOutput()
 	out := string(raw)
@@ -162,6 +164,15 @@ func TestFailureReportOrderAndReplayToken(t *testing.T) {
 	if !(idxShrunkHdr < idxOpSeq && idxOpSeq < idxReplay && idxReplay < idxBytes && idxBytes < idxDraws) {
 		t.Errorf("report lines out of order (hdr=%d opSeq=%d replay=%d bytes=%d draws=%d); output:\n%s",
 			idxShrunkHdr, idxOpSeq, idxReplay, idxBytes, idxDraws, out)
+	}
+
+	// The report records the op count the failure was found with.
+	recs := readReport(t, report)
+	if len(recs) != 1 {
+		t.Fatalf("got %d report records, want 1: %v", len(recs), recs)
+	}
+	if rec := asFailure(t, recs[0]); rec.ShrunkFrom != 3 || len(rec.Ops) != 2 {
+		t.Errorf("report shrunk_from = %d with %d ops, want 3 and 2", rec.ShrunkFrom, len(rec.Ops))
 	}
 
 	// Extract the printed -fuzztape.replay=ft1_... token and replay it.
