@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -133,6 +134,30 @@ func TestRunReportsEachFailure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestReportFlakyFailure checks that a failure that does not recur when
+// Run replays it for the draws report is still reported as found.
+func TestReportFlakyFailure(t *testing.T) {
+	report := filepath.Join(t.TempDir(), "report.ndjson")
+	cmd := exec.Command(os.Args[0], "-test.run", "^TestRunReportsEachFailure$", "-fuzztape.seed=name", "-fuzztape.failures=all", "-fuzztape.report="+report)
+	cmd.Env = append(os.Environ(), "FUZZTAPE_CANARY=1", "FUZZTAPE_MULTI=flaky")
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("child passed; output:\n%s", out)
+	}
+	var found bool
+	for _, m := range readReport(t, report) {
+		rec := asFailure(t, m)
+		if strings.HasPrefix(rec.Message, "bug B") {
+			found = true
+			if rec.Source != "search" || rec.Phase != PhaseApply || rec.Message != "bug B: 254" {
+				t.Errorf("flaky failure record source, phase, message = %q, %q, %q; want search, apply, bug B: 254", rec.Source, rec.Phase, rec.Message)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no record of the flaky failure in %s", report)
 	}
 }
 
