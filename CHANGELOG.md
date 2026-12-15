@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.6.0 (unreleased)
+## v0.6.0 (2026-12-13)
 
   - `Machine.ExecTest(t, data)` runs one input and returns its `Result`.
     With `Bubble` set, it creates a synctest bubble. If the input leaves
