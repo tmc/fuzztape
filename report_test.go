@@ -124,6 +124,25 @@ func TestReportChild(t *testing.T) {
 				}
 			}}},
 		}.Run(t, 200)
+	case "checkpanic":
+		Machine[int]{
+			Name:  "TestReportChild",
+			Init:  func(*T) int { return 0 },
+			Ops:   []Op[int]{{Name: "inc", Apply: func(*T, int) {}}},
+			Check: func(*T, int) { panic("boom") },
+		}.Run(t, 100)
+	case "initfail":
+		Machine[int]{
+			Name: "TestReportChild",
+			Init: func(t *T) int { t.Fatalf("no system"); return 0 },
+			Ops:  []Op[int]{{Name: "inc", Apply: func(*T, int) {}}},
+		}.Run(t, 100)
+	case "initpanic":
+		Machine[int]{
+			Name: "TestReportChild",
+			Init: func(*T) int { panic("boom") },
+			Ops:  []Op[int]{{Name: "inc", Apply: func(*T, int) {}}},
+		}.Run(t, 100)
 	case "reject":
 		m := Machine[*int]{
 			Init: func(*T) *int { return new(int) },
@@ -688,6 +707,72 @@ func TestReplaySeedsCorpusErrors(t *testing.T) {
 			if tt.want != "" && !strings.Contains(out, tt.want) {
 				t.Errorf("output does not mention %q:\n%s", tt.want, out)
 			}
+		})
+	}
+}
+
+// TestReportOutsideOp checks how a machine that fails outside an op is
+// reported: the failure record names a panic's type, and search, seed
+// replay and -fuzztape.replay all log the same op count, with a panic
+// after the post-op states, where no record carries it.
+func TestReportOutsideOp(t *testing.T) {
+	tests := []struct {
+		mode    string
+		phase   Phase
+		panic   string
+		message string
+		ops     string // the logged op sequence, one line per op
+	}{
+		{"checkpanic", PhaseCheck, "string", "fuzztape: Check after inc panicked: boom",
+			"op sequence (1 ops):\n\t0: inc => 0\n\tCheck after inc (panicked: boom)\n"},
+		{"initpanic", PhaseInit, "string", "fuzztape: Init panicked: boom",
+			"op sequence (0 ops):\n\tInit (panicked: boom)\n"},
+		{"initfail", PhaseInit, "", "no system",
+			"op sequence (0 ops)\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.mode, func(t *testing.T) {
+			// The child indents each continuation line of a log message.
+			want := strings.ReplaceAll(tt.ops, "\n\t", "\n        \t")
+			check := func(source, out string) {
+				t.Helper()
+				if !strings.Contains(out, want) {
+					t.Errorf("%s does not log op sequence %q:\n%s", source, tt.ops, out)
+				}
+				if n := strings.Count(out, "op sequence ("); n != 1 {
+					t.Errorf("%s logs %d op sequences, want 1:\n%s", source, n, out)
+				}
+			}
+
+			dir := t.TempDir()
+			report := filepath.Join(t.TempDir(), "report.ndjson")
+			out, ok := runReportChild(t, tt.mode, dir, "-fuzztape.seed=1", "-fuzztape.report="+report)
+			if ok {
+				t.Fatalf("failing machine passed:\n%s", out)
+			}
+			check("search", out)
+			recs := readReport(t, report)
+			if len(recs) != 1 {
+				t.Fatalf("got %d records, want 1: %v", len(recs), recs)
+			}
+			rec := asFailure(t, recs[0])
+			if rec.Phase != tt.phase || rec.Panic != tt.panic || rec.Message != tt.message {
+				t.Errorf("record phase, panic, message = %q, %q, %q; want %q, %q, %q", rec.Phase, rec.Panic, rec.Message, tt.phase, tt.panic, tt.message)
+			} else if rec.ShrunkFrom != 0 {
+				t.Errorf("record shrunk_from = %d for a failure that did not shrink; want it omitted", rec.ShrunkFrom)
+			}
+
+			out, ok = runReportChild(t, tt.mode, dir, "-fuzztape.seed=1")
+			if ok {
+				t.Fatalf("saved seed passed:\n%s", out)
+			}
+			check("seed replay", out)
+
+			out, ok = runReportChild(t, tt.mode, t.TempDir(), "-fuzztape.replay="+rec.Token)
+			if ok {
+				t.Fatalf("replay passed:\n%s", out)
+			}
+			check("-fuzztape.replay", out)
 		})
 	}
 }

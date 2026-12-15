@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.7.0 (unreleased)
+
+  - A failure's op sequence counts only ops. A panic in `Init` or
+    `Check` adds a note line after the ops, and seed replay and
+    `-fuzztape.replay` no longer count that note: a `Check` panic after
+    one op now logs "op sequence (1 ops)", not "(2 ops)". The search
+    report now shows the note too, and a sequence with no ops and no
+    note ends at the header line.
+
 ## v0.6.0 (2026-12-13)
 
   - `Machine.ExecTest(t, data)` runs one input and returns its `Result`.

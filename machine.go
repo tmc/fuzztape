@@ -542,8 +542,7 @@ func (m Machine[S]) execDirect(t *testing.T, name string, data []byte, w *watchd
 		m.runTapeLog(t, data, true, false, nil, &again, w, nil, nil)
 		if again.Failure == nil {
 			t.Errorf("%s", r.Failure.Message)
-			t.Logf("fuzztape: passed when run again under the test; op sequence when it failed (%d ops):\n\t%s",
-				len(r.Records), strings.Join(formatRecords(r.Records), "\n\t"))
+			t.Logf("fuzztape: passed when run again under the test; when it failed, its %s", opSequence(r, false))
 		}
 	})
 	if again.Failure != nil {
@@ -632,7 +631,7 @@ func (m Machine[S]) reportFailureWith(t *testing.T, seed uint64, data []byte, fo
 		if origOps > shrunkOps {
 			t.Logf("fuzztape: shrunk %d ops -> %d ops", origOps, shrunkOps)
 		}
-		t.Logf("fuzztape: op sequence (%d ops):\n\t%s", shrunkOps, strings.Join(formatRecordsWithStates(r.Records), "\n\t"))
+		t.Logf("fuzztape: %s", opSequence(r, true))
 	}
 	tok := encodeReplayTokenFor(userTestPath(t.Name()), seed, data, nil)
 	if hasReport {
@@ -833,7 +832,7 @@ func (m Machine[S]) runTapeLog(t *testing.T, data []byte, stacks, logOps bool, s
 	// Registered first, so it runs last: the input has completed, for
 	// the watchdog's purposes, once everything else here has run.
 	defer w.tick()
-	if out == nil && (m.OnExec != nil || log != nil && log.states) {
+	if out == nil {
 		out = new(Result)
 	}
 	if m.OnExec != nil {
@@ -843,7 +842,7 @@ func (m Machine[S]) runTapeLog(t *testing.T, data []byte, stacks, logOps bool, s
 	defer func() {
 		if m.Bubble {
 			if r := recover(); r != nil {
-				if out != nil && out.Failure == nil {
+				if out.Failure == nil {
 					out.Failure = &Failure{
 						Phase:   PhaseCleanup,
 						Op:      len(applied) - 1,
@@ -860,15 +859,7 @@ func (m Machine[S]) runTapeLog(t *testing.T, data []byte, stacks, logOps bool, s
 			}
 		}
 		if t.Failed() && logOps {
-			lines := applied
-			if log != nil && log.states {
-				lines = formatRecordsWithStates(out.Records)
-				if len(applied) > len(out.Records) {
-					// A panic outside an op adds a note no record carries.
-					lines = append(lines, applied[len(out.Records):]...)
-				}
-			}
-			t.Logf("fuzztape: op sequence (%d ops):\n\t%s", len(applied), strings.Join(lines, "\n\t"))
+			t.Logf("fuzztape: %s", opSequence(*out, log != nil && log.states))
 		}
 	}()
 	if !m.Bubble {

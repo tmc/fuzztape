@@ -227,6 +227,10 @@ type Result struct {
 	// last improved (-1 if in Init).
 	targets   map[string]float64
 	targetOps map[string]int
+
+	// note is the trailing history line for a panic raised outside an
+	// op, which has no record of its own to carry it.
+	note string
 }
 
 // hasApplied reports whether at least one op in r applied without being
@@ -410,9 +414,6 @@ type execution[S any] struct {
 	// reset per phase, unlike Result.Failure, which keeps the first.
 	failed bool
 	record *Record
-	// note is the trailing history line for a panic raised outside an
-	// op, which has no record of its own to carry it.
-	note string
 	// helpers holds the names of the functions marked by T.Helper.
 	helpers map[string]bool
 	// health, if non-nil, counts what the sequence did for Run's health
@@ -514,7 +515,7 @@ func (e *execution[S]) panicked(r any, site string) {
 		e.record.Outcome = Failed
 		e.record.Reason = fmt.Sprintf("panicked: %v", r)
 	} else {
-		e.note = fmt.Sprintf("%s (panicked: %v)", where, r)
+		e.result.note = fmt.Sprintf("%s (panicked: %v)", where, r)
 	}
 	// Cleanups run while the panic is still unwinding, so a failure they
 	// reported has already claimed Result.Failure even though the panic
@@ -545,8 +546,8 @@ func (e *execution[S]) applied() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := formatRecords(e.result.Records)
-	if e.note != "" {
-		out = append(out, e.note)
+	if e.result.note != "" {
+		out = append(out, e.result.note)
 	}
 	return out
 }
@@ -570,6 +571,27 @@ func formatRecords(records []Record) []string {
 		}
 	}
 	return out
+}
+
+// opSequence renders the op sequence a failing input logs: a count of
+// records, then one line per record, with its post-op state if states
+// is set, then the note of a panic raised outside an op. A panic note
+// is not an op, so it is not counted.
+func opSequence(r Result, states bool) string {
+	var lines []string
+	if states {
+		lines = formatRecordsWithStates(r.Records)
+	} else {
+		lines = formatRecords(r.Records)
+	}
+	if r.note != "" {
+		lines = append(lines, r.note)
+	}
+	s := fmt.Sprintf("op sequence (%d ops)", len(r.Records))
+	if len(lines) > 0 {
+		s += ":\n\t" + strings.Join(lines, "\n\t")
+	}
+	return s
 }
 
 // safeFormatState formats s with %v, recovering any panic raised by a
