@@ -737,3 +737,29 @@ func TestOnExecBubble(t *testing.T) {
 		t.Errorf("OnExec saw %v, want one cleanup failure", seen)
 	}
 }
+
+func TestFormatRecordsWithStates(t *testing.T) {
+	tests := []struct {
+		name    string
+		records []Record
+		want    []string
+	}{
+		{"no state", []Record{{Name: "inc"}}, []string{"0: inc"}},
+		{"one line", []Record{{Name: "inc", State: "n=1"}}, []string{"0: inc => n=1"}},
+		{"trailing newline", []Record{{Name: "inc", State: "n=1\r\n"}}, []string{"0: inc => n=1"}},
+		{"several lines", []Record{{Name: "put", Args: "k", State: "a=1\nb=2\n"}},
+			[]string{"0: put(k)\n\t    => a=1\n\t       b=2"}},
+		{"indices", []Record{
+			{Name: "inc", State: "n=1"},
+			{Name: "dec", Outcome: Rejected, Reason: "empty", State: "n=1"},
+			{Name: "boom", Outcome: Failed, Reason: "panicked: x"},
+		}, []string{"0: inc => n=1", "1: dec (rejected: empty) => n=1", "2: boom (panicked: x)"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := formatRecordsWithStates(tt.records); !slices.Equal(got, tt.want) {
+				t.Errorf("formatRecordsWithStates = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
