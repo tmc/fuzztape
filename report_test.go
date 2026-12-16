@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -68,6 +69,159 @@ func TestRecordState(t *testing.T) {
 		if len(r.Records) != 2 || r.Records[0].State != "" || r.Records[1].State != "" {
 			t.Errorf("single input = %+v, want two ops without states", r.Records)
 		}
+	}
+}
+
+type omitCounter struct{ n int }
+
+func (c *omitCounter) String() string { return "n=" + strconv.Itoa(c.n) }
+
+// TestOmitState replays a failing input in a child process and checks
+// that the op log shows the state after each op unless Init calls
+// T.OmitState. A call from an op, or with no log, changes nothing.
+func TestOmitState(t *testing.T) {
+	if mode := os.Getenv("FUZZTAPE_OMITSTATE"); mode != "" {
+		t.Chdir(t.TempDir())
+		m := Machine[*omitCounter]{
+			Init: func(t *T) *omitCounter {
+				if mode == "init" {
+					t.OmitState()
+				}
+				return new(omitCounter)
+			},
+			Ops: []Op[*omitCounter]{{Name: "dec", Apply: func(t *T, c *omitCounter) {
+				if mode == "op" {
+					t.OmitState()
+				}
+				c.n--
+			}}},
+			Check: func(t *T, c *omitCounter) {
+				if c.n < -1 {
+					t.Fatalf("n = %d", c.n)
+				}
+			},
+		}
+		m.Run(t, 1)
+		return
+	}
+
+	m := Machine[*omitCounter]{
+		Init: func(t *T) *omitCounter { t.OmitState(); return new(omitCounter) },
+		Ops:  []Op[*omitCounter]{{Name: "dec", Apply: func(_ *T, c *omitCounter) { c.n-- }}},
+	}
+	if r := m.Exec([]byte{0}); len(r.Records) != 1 || r.Failure != nil {
+		t.Errorf("Exec = %+v, want one passing op", r)
+	}
+	NewT(t, nil).OmitState()
+
+	for _, tt := range []struct {
+		mode string
+		want string
+	}{
+		{"keep", `0: dec => n=-1\n\s+1: dec => n=-2\n`},
+		{"init", `0: dec\n\s+1: dec\n`},
+		{"op", `0: dec => n=-1\n\s+1: dec => n=-2\n`},
+	} {
+		t.Run(tt.mode, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestOmitState$", formatReplayFlag(0, []byte{0, 0}))
+			cmd.Env = append(os.Environ(), "FUZZTAPE_OMITSTATE="+tt.mode)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("replay passed; output:\n%s", out)
+			}
+			if !regexp.MustCompile(`op sequence \(2 ops\):\n\s+` + tt.want).Match(out) {
+				t.Errorf("op log does not match %#q; output:\n%s", tt.want, out)
+			}
+			if tt.mode == "init" && strings.Contains(string(out), "n=") {
+				t.Errorf("output formats the state; output:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestOmitStateReport runs two failing machines in turn in a child
+// process, the first calling T.OmitState from Init and the second not.
+// The first's failure report has no states: not in the op log, the
+// Records passed to OnFailure, or the ops of its -fuzztape.report
+// record. The second's has them all, so OmitState does not carry over
+// to the next input.
+func TestOmitStateReport(t *testing.T) {
+	if os.Getenv("FUZZTAPE_OMITSTATE_REPORT") != "" {
+		t.Chdir(t.TempDir())
+		for _, name := range []string{"omit", "keep"} {
+			t.Run(name, func(t *testing.T) {
+				Machine[*omitCounter]{
+					Init: func(t *T) *omitCounter {
+						if name == "omit" {
+							t.OmitState()
+						}
+						return new(omitCounter)
+					},
+					Ops: []Op[*omitCounter]{{Name: "dec", Apply: func(_ *T, c *omitCounter) { c.n-- }}},
+					Check: func(t *T, c *omitCounter) {
+						if c.n < -1 {
+							t.Fatalf("n = %d", c.n)
+						}
+					},
+					OnFailure: func(t *testing.T, _ []byte, r Result) {
+						for i, rec := range r.Records {
+							t.Logf("ONFAILURE %s %d %s state=%q", name, i, rec.Name, rec.State)
+						}
+					},
+				}.Run(t, 1)
+			})
+		}
+		return
+	}
+
+	report := filepath.Join(t.TempDir(), "report.ndjson")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOmitStateReport$", "-test.v", "-fuzztape.seed=1", "-fuzztape.report="+report)
+	cmd.Env = append(os.Environ(), "FUZZTAPE_OMITSTATE_REPORT=1")
+	b, err := cmd.CombinedOutput()
+	out := string(b)
+	if err == nil {
+		t.Fatalf("failing machines passed; output:\n%s", out)
+	}
+	ops := map[string][]any{}
+	for _, rec := range readReport(t, report) {
+		if rec["kind"] == "failure" {
+			name, _ := rec["test"].(string)
+			ops[name[strings.LastIndex(name, "/")+1:]], _ = rec["ops"].([]any)
+		}
+	}
+
+	tests := []struct {
+		name   string
+		log    string // the logged op sequence
+		states []string
+	}{
+		{"omit", `op sequence \(2 ops\):\n\s+0: dec\n\s+1: dec\n`, []string{"", ""}},
+		{"keep", `op sequence \(2 ops\):\n\s+0: dec => n=-1\n\s+1: dec => n=-2\n`, []string{"n=-1", "n=-2"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !regexp.MustCompile(tt.log).MatchString(out) {
+				t.Errorf("op log does not match %#q; output:\n%s", tt.log, out)
+			}
+			for i, want := range tt.states {
+				line := fmt.Sprintf("ONFAILURE %s %d dec state=%q", tt.name, i, want)
+				if !strings.Contains(out, line) {
+					t.Errorf("output lacks %q; output:\n%s", line, out)
+				}
+			}
+			if len(ops[tt.name]) != len(tt.states) {
+				t.Fatalf("report record has ops %v, want %d", ops[tt.name], len(tt.states))
+			}
+			for i, want := range tt.states {
+				op, _ := ops[tt.name][i].(map[string]any)
+				if got, _ := op["state"].(string); got != want {
+					t.Errorf("report op %d state = %q, want %q", i, got, want)
+				}
+				if _, ok := op["state"]; want == "" && ok {
+					t.Errorf("report op %d has a state key: %v", i, op)
+				}
+			}
+		})
 	}
 }
 

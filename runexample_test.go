@@ -1,6 +1,7 @@
 package fuzztape_test
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -71,6 +72,33 @@ func ExampleRecord_State() {
 	// Output:
 	// put [7]
 	// put [8]
+}
+
+// OmitState in Init leaves Record.State empty when a saved input is
+// replayed: the seed {0, 7} runs put without formatting the state.
+func ExampleT_OmitState() {
+	withTest("OmitState", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		if _, err := corpus.Save("testdata/fuzz/FuzzPut", []byte{0, 7}); err != nil {
+			t.Fatal(err)
+		}
+		fuzztape.Machine[[]byte]{
+			Name: "FuzzPut",
+			Init: func(t *fuzztape.T) []byte {
+				t.OmitState()
+				return []byte{0}
+			},
+			Ops: []fuzztape.Op[[]byte]{
+				{Name: "put", Apply: func(t *fuzztape.T, b []byte) { b[0] = t.Byte() }},
+			},
+			OnExec: func(data []byte, r fuzztape.Result) {
+				if bytes.Equal(data, []byte{0, 7}) {
+					fmt.Printf("%s %q\n", r.Records[0].Name, r.Records[0].State)
+				}
+			},
+		}.Run(t, 1)
+	})
+	// Output: put ""
 }
 
 // Health sets how little a passing Run may test. Here drain never
@@ -169,12 +197,13 @@ func withTest(name string, f func(*testing.T), args ...string) {
 var exampleT *testing.T // set only in the child
 
 var docExamples = map[string]func(){
-	"ExecTest": ExampleMachine_ExecTest,
-	"Feature":  ExampleT_Feature,
-	"Health":   ExampleHealth,
-	"OnExec":   ExampleMachine_OnExec,
-	"State":    ExampleRecord_State,
-	"Target":   ExampleT_Target,
+	"ExecTest":  ExampleMachine_ExecTest,
+	"Feature":   ExampleT_Feature,
+	"Health":    ExampleHealth,
+	"OmitState": ExampleT_OmitState,
+	"OnExec":    ExampleMachine_OnExec,
+	"State":     ExampleRecord_State,
+	"Target":    ExampleT_Target,
 }
 
 func TestDocExample(t *testing.T) {

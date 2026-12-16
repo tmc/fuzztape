@@ -58,8 +58,9 @@ type Record struct {
 	Reason string
 	// State is the state after the op, formatted with %v. It is recorded
 	// when replaying seeds and tokens and when preparing the result for
-	// [Machine.OnFailure]. It is empty during search and shrinking and
-	// in results from [Machine.Exec] and [Machine.ExecTest].
+	// [Machine.OnFailure]. It is empty during search and shrinking, in
+	// results from [Machine.Exec] and [Machine.ExecTest], and for an
+	// input whose Init called [T.OmitState].
 	State string
 }
 
@@ -750,7 +751,7 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 	// Snapshot the state after each op, including one that ends the
 	// sequence with Fatalf or a panic.
 	var snapshot func()
-	if t.log != nil && t.log.states {
+	if t.log != nil && t.log.states && !t.omitState {
 		stated := 0
 		snapshot = func() {
 			st := safeFormatState(s)

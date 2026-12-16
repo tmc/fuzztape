@@ -111,7 +111,9 @@ type steeringConfig = steering.Config
 // arguments and the state after it, formatted with %v. Build ops with
 // [NewRecordedOp], or call [T.RecordArgs], so that their arguments
 // appear; [NewOp] records none. Give S a String method, so that the
-// log shows the state even when S is a pointer.
+// log shows the state even when S is a pointer. If formatting the state
+// would race with goroutines the ops start, call [T.OmitState] from
+// Init to leave the states out.
 type Machine[S any] struct {
 	// Init returns a fresh system under test. It may draw from the
 	// tape to vary the starting state; those draws precede the first

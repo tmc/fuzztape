@@ -27,9 +27,10 @@ import (
 type T struct {
 	*Tape
 
-	report reporter
-	record func(string)
-	reason string
+	report    reporter
+	record    func(string)
+	reason    string
+	omitState bool
 
 	mu       sync.Mutex
 	cleanups []func()
@@ -159,6 +160,21 @@ func (t *T) RecordArgs(args string) {
 	if t.record != nil {
 		t.record(args)
 	}
+}
+
+// OmitState, called from [Machine.Init], turns off the state snapshot
+// for the current input. Called from anywhere else, it does nothing.
+// Call it from the goroutine running Init, not from goroutines Init
+// starts: concurrent calls race.
+//
+// When fuzztape replays a token or seed, or reports a failure, it
+// formats the state with %v after each op, for [Record.State] and the
+// op log. After OmitState it does not: Record.State stays empty and the
+// op log lists the ops without states. Nothing else changes. Use it
+// when formatting the state could read memory that goroutines started
+// by the ops are writing, where the read would race with them.
+func (t *T) OmitState() {
+	t.omitState = true
 }
 
 // Helper marks the calling function as a helper. A failure reported

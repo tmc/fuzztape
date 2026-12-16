@@ -2,6 +2,10 @@
 
 ## v0.7.0 (unreleased)
 
+  - `T.OmitState`, called from `Init`, stops replays and failure reports
+    from formatting the state after each op: `Record.State` stays empty
+    and the op log shows no states. Use it when formatting the state
+    would race with goroutines the ops start.
   - A failure's op sequence counts only ops. A panic in `Init` or
     `Check` adds a note line after the ops, and seed replay and
     `-fuzztape.replay` no longer count that note: a `Check` panic after
