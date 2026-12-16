@@ -2,6 +2,13 @@
 
 ## v0.7.0 (unreleased)
 
+  - **Removed `Machine.Trace` and `Machine.Splits`**, deprecated since
+    v0.4.0. Use `Machine.Exec`: the `Name`, `Outcome` and `Reason` of
+    its `Records` replace `Trace`, and `Result.Splits` replaces
+    `Splits`. For a `Bubble` machine, use `Machine.ExecTest`. A replay
+    token recorded on v0.6.0 in a user subtest named `trace` or
+    `splits` holds only the parent test's name and is now rejected in
+    that subtest; record it again.
   - `T.OmitState`, called from `Init`, stops replays and failure reports
     from formatting the state after each op: `Record.State` stays empty
     and the op log shows no states. Use it when formatting the state

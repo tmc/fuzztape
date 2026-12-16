@@ -187,7 +187,7 @@ func (m Machine[S]) again(t *testing.T, name string, data []byte, w *watchdog, f
 			return
 		}
 		var replay Result
-		m.runTape(t, data, true, nil, &replay, w, nil, nil)
+		m.runTape(t, data, true, &replay, w, nil, nil)
 		if replay.Failure == nil {
 			t.Logf("fuzztape: failed outside the test (%v) but passed when replayed under it", r.Failure)
 		}

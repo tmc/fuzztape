@@ -240,7 +240,7 @@ func TestShrinkConfirmReport(t *testing.T) {
 					// The case that found the failure is the first
 					// execution, as it is in Run.
 					var r Result
-					t.Run("case", func(t *testing.T) { m.runTape(t, flakyInput, false, nil, &r, nil, nil, nil) })
+					t.Run("case", func(t *testing.T) { m.runTape(t, flakyInput, false, &r, nil, nil, nil) })
 					if flakyExecs != 1 {
 						t.Fatalf("the finding case ran %d executions; want 1", flakyExecs)
 					}

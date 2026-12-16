@@ -215,9 +215,14 @@ func panicSite() string {
 // A Result is the history, op tape offsets, and first failure from
 // [Machine.Exec]. Failure is nil when the machine passed.
 //
-// Splits holds the tape offsets at which the decoded ops begin, plus a
-// terminal offset past the last byte consumed when the sequence ended
-// without reading past the end of the input.
+// Splits holds the tape offsets at which the decoded ops begin, so that
+// data[Splits[i]:Splits[i+1]] holds the bytes of op i, and cutting or
+// splicing inputs at these offsets edits whole operations. A terminal
+// offset past the last byte consumed is appended only when the sequence
+// ended without reading past the end of the input. If the input ran out
+// inside the last op, that op decoded part of itself from zeros past the
+// end, and bytes appended there would be read by that op rather than
+// start a new one, so the end of the input is not a boundary.
 type Result struct {
 	Records []Record
 	Splits  []int
@@ -641,9 +646,9 @@ func formatRecordsWithStates(records []Record) []string {
 // offset past the last byte consumed — that last one only when the sequence
 // ended without reading past the end of the input.
 //
-// It is the whole execution: [Machine.Run], [Machine.Fuzz], [Machine.Trace],
-// [Machine.Splits], and [Machine.Exec] all reach it, differing only in the
-// reporter e wraps and in what they do with the result.
+// It is the whole execution: [Machine.Run], [Machine.Fuzz], [Machine.Exec],
+// and [Machine.ExecTest] all reach it, differing only in the reporter e
+// wraps and in what they do with the result.
 func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 	// A panic in the system under test — an index out of range, a nil
 	// dereference, a closed channel — is the most common thing a fuzz

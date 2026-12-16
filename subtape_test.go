@@ -94,9 +94,13 @@ func TestMachineSplitsAdvance(t *testing.T) {
 		{0, 1, 9, 0}, // truncated after the selector
 		bytes.Repeat([]byte{0, 3, 7, 7, 7}, 6),
 	} {
-		want, got := a.Splits(t, data), b.Splits(t, data)
+		ra, rb := a.Exec(data), b.Exec(data)
+		if ra.Failure != nil || rb.Failure != nil {
+			t.Fatalf("Exec(%v) failed: %v with Byte, %v with Advance", data, ra.Failure, rb.Failure)
+		}
+		want, got := ra.Splits, rb.Splits
 		if !slices.Equal(got, want) {
-			t.Errorf("Splits(%v) = %v with Advance, %v with Byte", data, got, want)
+			t.Errorf("Exec(%v).Splits = %v with Advance, %v with Byte", data, got, want)
 		}
 	}
 }

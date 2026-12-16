@@ -317,19 +317,19 @@ func TestMachineRunPasses(t *testing.T) {
 func TestMachineFuzzOpSelection(t *testing.T) {
 	// A zero tape of any length decodes to a prefix of "inc" ops (the
 	// first enabled op) and never trips the clean invariant.
-	clean.runTape(t, make([]byte, 64), true, nil, nil, nil, nil, nil)
+	clean.runTape(t, make([]byte, 64), true, nil, nil, nil, nil)
 }
 
 func TestMachineSplits(t *testing.T) {
 	// Selector 0 decodes IntN in one byte, so each of the five zero
 	// bytes is exactly one op: boundaries at 0..5.
-	splits := clean.Splits(t, make([]byte, 5))
+	splits := clean.Exec(make([]byte, 5)).Splits
 	want := []int{0, 1, 2, 3, 4, 5}
 	if !slices.Equal(splits, want) {
 		t.Fatalf("Splits = %v, want %v", splits, want)
 	}
 	// A 0xff selector consumes 1 selector + 8 payload bytes.
-	splits = clean.Splits(t, bytes.Repeat([]byte{0xff}, 9))
+	splits = clean.Exec(bytes.Repeat([]byte{0xff}, 9)).Splits
 	if !slices.Equal(splits, []int{0, 9}) {
 		t.Fatalf("Splits(ff×9) = %v, want [0 9]", splits)
 	}
@@ -343,10 +343,25 @@ func TestMachineInitDrawsFromTape(t *testing.T) {
 		Init: func(t *T) *counter { return &counter{n: t.IntN(4)} },
 		Ops:  clean.Ops,
 	}
-	// One byte for Init, then one byte per op.
-	splits := m.Splits(t, make([]byte, 4))
-	if !slices.Equal(splits, []int{1, 2, 3, 4}) {
-		t.Fatalf("Splits = %v, want [1 2 3 4] (Init consumed the first byte)", splits)
+	for _, tt := range []struct {
+		name string
+		data []byte
+		want []int
+	}{
+		// One byte for Init, then one byte per op.
+		{"zeros", make([]byte, 4), []int{1, 2, 3, 4}},
+		{"mixed", []byte{0, 1, 2, 0, 1, 0}, []int{1, 2, 3, 4, 5, 6}},
+		// Init reads past the end: no op begins, and there is no
+		// boundary to report.
+		{"empty", nil, nil},
+	} {
+		r := m.Exec(tt.data)
+		if r.Failure != nil {
+			t.Fatalf("%s: Exec failed: %v", tt.name, r.Failure)
+		}
+		if !slices.Equal(r.Splits, tt.want) {
+			t.Errorf("%s: Splits = %v, want %v (Init consumed the first byte)", tt.name, r.Splits, tt.want)
+		}
 	}
 }
 
@@ -370,7 +385,7 @@ func TestMachineReject(t *testing.T) {
 	var applied []string
 	// "odd" then "bump": the second op rejects, and the sequence
 	// survives it.
-	rejecter.runOps(t, []byte{0, 1, 0, 0}, &applied, nil, nil, nil, nil)
+	rejecter.runOps(t, []byte{0, 1, 0, 0}, &applied, nil, nil, nil)
 	if t.Failed() {
 		t.Fatal("Rejectf failed the test; it must not")
 	}
@@ -387,7 +402,7 @@ func TestMachineReject(t *testing.T) {
 // unwinding into the next op: the panic Rejectf uses is caught per op.
 func TestMachineRejectRestoresState(t *testing.T) {
 	var applied []string
-	rejecter.runOps(t, bytes.Repeat([]byte{1, 0}, 8), &applied, nil, nil, nil, nil)
+	rejecter.runOps(t, bytes.Repeat([]byte{1, 0}, 8), &applied, nil, nil, nil)
 	if t.Failed() {
 		t.Fatal("repeated rejections failed the test")
 	}
@@ -413,7 +428,7 @@ func TestOpOver(t *testing.T) {
 	// The first op cannot be "take": with an empty bag it is disabled,
 	// so a zero tape selects "add" every time.
 	var applied []string
-	m.runOps(t, make([]byte, 6), &applied, nil, nil, nil, nil)
+	m.runOps(t, make([]byte, 6), &applied, nil, nil, nil)
 	if t.Failed() {
 		t.Fatal("OpOver machine failed")
 	}
@@ -424,7 +439,7 @@ func TestOpOver(t *testing.T) {
 	}
 	// Alternating selector bytes reach "take" once the bag is non-empty.
 	picked = nil
-	m.runOps(t, []byte{0, 0, 1, 0, 1, 0}, &applied, nil, nil, nil, nil)
+	m.runOps(t, []byte{0, 0, 1, 0, 1, 0}, &applied, nil, nil, nil)
 	if len(picked) == 0 {
 		t.Error("take never ran")
 	}
@@ -448,7 +463,7 @@ func TestNewOp(t *testing.T) {
 		Ops:  []Op[*counter]{op},
 	}
 	var applied []string
-	m.runOps(t, []byte{0, 2, 0, 0}, &applied, nil, nil, nil, nil)
+	m.runOps(t, []byte{0, 2, 0, 0}, &applied, nil, nil, nil)
 	if len(seen) == 0 {
 		t.Fatal("op never applied")
 	}
@@ -474,7 +489,7 @@ func TestCleanupOrder(t *testing.T) {
 		Ops: clean.Ops,
 	}
 	var applied []string
-	m.runOps(t, make([]byte, 3), &applied, nil, nil, nil, nil)
+	m.runOps(t, make([]byte, 3), &applied, nil, nil, nil)
 	want := []string{"registered second", "registered first"}
 	if !slices.Equal(order, want) {
 		t.Errorf("cleanup order = %v, want %v", order, want)
@@ -593,24 +608,6 @@ func TestMachineBubblePanicCanary(t *testing.T) {
 	wantNone(t, out, "did not reproduce")
 }
 
-// TestMachineTracePanic proves Trace surfaces a panicking input rather
-// than swallowing it. corpus.Audit is built on Trace, so a blanket
-// recover here made the audit report the most broken seed in a corpus
-// as decoding to nothing.
-func TestMachineTracePanic(t *testing.T) {
-	if os.Getenv("FUZZTAPE_CANARY") == "1" {
-		// Seven zero bytes decode to seven "inc" ops, the seventh of
-		// which panics.
-		t.Logf("trace: %q", panicker.Trace(t, make([]byte, 7)))
-		return
-	}
-	out, err := runChild(t, "^TestMachineTracePanic$")
-	if err == nil {
-		t.Fatalf("Trace hid a panicking input; output:\n%s", out)
-	}
-	wantAll(t, out, "index out of range", "inc panicked", `inc (panicked:`)
-}
-
 // worker is a system under test exercised under Bubble: "spawn" starts
 // a goroutine that sleeps for up to an hour before reporting, and waits
 // for the report; "sleep" and "settle" advance and quiesce the bubble.
@@ -701,8 +698,11 @@ func TestMachineBubbleShrinksLeak(t *testing.T) {
 	data := []byte{0, 0, 0, 0, 0, 2}
 	if os.Getenv("FUZZTAPE_CANARY") == "1" {
 		shrunk, _ := leaker.shrink(t, data, nil, nil)
-		ops := leaker.Trace(t, shrunk)
-		t.Logf("SHRUNK_LEN=%d SHRUNK_OPS=%d SHRUNK_DATA=%x", len(shrunk), len(ops), shrunk)
+		r := leaker.ExecTest(t, shrunk)
+		if r.Failure == nil {
+			t.Fatalf("shrunk input %x passed", shrunk)
+		}
+		t.Logf("SHRUNK_LEN=%d SHRUNK_OPS=%d SHRUNK_DATA=%x", len(shrunk), len(r.Records), shrunk)
 		return
 	}
 	out, _ := runChild(t, "^TestMachineBubbleShrinksLeak$")
@@ -964,7 +964,7 @@ func TestIntRangeWidest(t *testing.T) {
 // there would feed that op rather than start a new one.
 func TestMachineSplitsTruncated(t *testing.T) {
 	// A 0xff selector wants 8 payload bytes; only 3 are there.
-	splits := clean.Splits(t, bytes.Repeat([]byte{0xff}, 4))
+	splits := clean.Exec(bytes.Repeat([]byte{0xff}, 4)).Splits
 	if !slices.Equal(splits, []int{0}) {
 		t.Fatalf("Splits(ff×4) = %v, want [0] (no terminal offset: the last op was truncated)", splits)
 	}

@@ -150,12 +150,12 @@ func TestMachineExecAttribution(t *testing.T) {
 	})
 }
 
-// TestExecMatchesTrace is the guard on the reason exec is shared: Exec and
-// the test-driven path are one decoder, so an input must mean the same
-// sequence however it is run. A second selection loop that drifted from this
-// one would make every corpus seed, shrink result, and trace stop being
-// portable between them, and nothing else here would notice.
-func TestExecMatchesTrace(t *testing.T) {
+// TestExecMatchesTestPath is the guard on the reason exec is shared: Exec and
+// the test-driven path that Run and Fuzz use are one decoder, so an input
+// must mean the same sequence however it is run. A second selection loop that
+// drifted from this one would make every corpus seed and shrink result stop
+// being portable between them, and nothing else here would notice.
+func TestExecMatchesTestPath(t *testing.T) {
 	type state struct{ n int }
 	m := Machine[*state]{
 		Init: func(*T) *state { return new(state) },
@@ -173,17 +173,21 @@ func TestExecMatchesTrace(t *testing.T) {
 	for i := range 200 {
 		data := make([]byte, 1+rng.Intn(48))
 		rng.Read(data)
-		want := m.Trace(t, data)
+		var want []string
+		m.runOps(t, data, &want, nil, nil, nil)
 		got := m.Exec(data)
+		if got.Failure != nil {
+			t.Fatalf("input %d (%x): Exec failed: %v", i, data, got.Failure)
+		}
 		if len(got.Records) != len(want) {
-			t.Fatalf("input %d (%x): Exec %d records, Trace %d ops\n%+v\n%v", i, data, len(got.Records), len(want), got.Records, want)
+			t.Fatalf("input %d (%x): Exec %d records, test path %d ops\n%+v\n%v", i, data, len(got.Records), len(want), got.Records, want)
 		}
 		for j, r := range got.Records {
 			if !strings.HasPrefix(want[j], r.Name) {
-				t.Fatalf("input %d (%x): record %d = %q, Trace = %q", i, data, j, r.Name, want[j])
+				t.Fatalf("input %d (%x): record %d = %q, test path = %q", i, data, j, r.Name, want[j])
 			}
 			if (r.Outcome == Rejected) != strings.Contains(want[j], "(rejected:") {
-				t.Fatalf("input %d (%x): record %d outcome %v, Trace = %q", i, data, j, r.Outcome, want[j])
+				t.Fatalf("input %d (%x): record %d outcome %v, test path = %q", i, data, j, r.Outcome, want[j])
 			}
 		}
 	}
@@ -498,25 +502,6 @@ func TestOutcomeString(t *testing.T) {
 	}
 }
 
-func TestExecSplitsMatchesMachineSplits(t *testing.T) {
-	m := Machine[*counter]{
-		Init: func(t *T) *counter { return &counter{n: t.IntN(4)} },
-		Ops:  clean.Ops,
-	}
-	for _, data := range [][]byte{
-		{},
-		make([]byte, 4),
-		bytes.Repeat([]byte{0xff}, 9),
-		{0, 1, 2, 0, 1, 0},
-	} {
-		want := m.Splits(t, data)
-		got := m.Exec(data).Splits
-		if !slices.Equal(got, want) {
-			t.Errorf("Exec(%x).Splits = %v, want %v", data, got, want)
-		}
-	}
-}
-
 func TestExecValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -705,8 +690,6 @@ func TestOnExecReplay(t *testing.T) {
 	m.Exec(data)
 	m.ExecTest(t, data)
 	m.Shrink(data, nil)
-	m.Trace(t, data)
-	m.Splits(t, data)
 	if calls != 0 {
 		t.Fatalf("OnExec called %d times before Replay", calls)
 	}

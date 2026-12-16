@@ -271,7 +271,7 @@ func (m Machine[S]) Fuzz(f *testing.F) {
 				t.Logf("fuzztape: replay: %s", rerunReplay(f.Name(), 0, data, newReplayTrace(m.Ops, r.Records)))
 			}
 		}()
-		m.runTape(t, data, true, nil, &r, nil, nil, nil)
+		m.runTape(t, data, true, &r, nil, nil, nil)
 		if line := targets.observe(r.targets); line != "" {
 			t.Logf("%s", line)
 		}
@@ -457,7 +457,7 @@ func (m Machine[S]) Run(t *testing.T, iters int) {
 			ran := false
 			ok = t.Run(name, func(t *testing.T) {
 				ran = true
-				m.runTapeLog(t, d, true, false, nil, &r, w, ch, log)
+				m.runTapeLog(t, d, true, false, &r, w, ch, log)
 			})
 			// A case -test.run filtered out never ran: it is not a case
 			// that applied no op, and counting it as one fails the health
@@ -541,7 +541,7 @@ func (m Machine[S]) execDirect(t *testing.T, name string, data []byte, w *watchd
 	}
 	var again Result
 	t.Run(name, func(t *testing.T) {
-		m.runTapeLog(t, data, true, false, nil, &again, w, nil, nil)
+		m.runTapeLog(t, data, true, false, &again, w, nil, nil)
 		if again.Failure == nil {
 			t.Errorf("%s", r.Failure.Message)
 			t.Logf("fuzztape: passed when run again under the test; when it failed, its %s", opSequence(r, false))
@@ -781,7 +781,7 @@ func (m Machine[S]) replaySeeds(t *testing.T, w *watchdog) bool {
 		}
 		var r Result
 		if !t.Run("seed/"+e.Name(), func(t *testing.T) {
-			m.runTape(t, data, true, nil, &r, w, nil, &choiceLog{states: true})
+			m.runTape(t, data, true, &r, w, nil, &choiceLog{states: true})
 		}) {
 			t.Logf("fuzztape: seed %s still fails; it is already minimal, so it is not reshrunk", path)
 			tok := encodeTokenFromRecords(t.Name(), 0, data, m.Ops, r.Records)
@@ -826,11 +826,11 @@ func corpusEntries(dir string) ([]os.DirEntry, error) {
 // stacks are worth printing only for the input Run failed on, not for
 // the shrink attempts that follow, which by then are reporting the
 // leaks of every attempt before them.
-func (m Machine[S]) runTape(t *testing.T, data []byte, stacks bool, splits *[]int, out *Result, w *watchdog, h *health, log *choiceLog) {
-	m.runTapeLog(t, data, stacks, true, splits, out, w, h, log)
+func (m Machine[S]) runTape(t *testing.T, data []byte, stacks bool, out *Result, w *watchdog, h *health, log *choiceLog) {
+	m.runTapeLog(t, data, stacks, true, out, w, h, log)
 }
 
-func (m Machine[S]) runTapeLog(t *testing.T, data []byte, stacks, logOps bool, splits *[]int, out *Result, w *watchdog, h *health, log *choiceLog) {
+func (m Machine[S]) runTapeLog(t *testing.T, data []byte, stacks, logOps bool, out *Result, w *watchdog, h *health, log *choiceLog) {
 	// Registered first, so it runs last: the input has completed, for
 	// the watchdog's purposes, once everything else here has run.
 	defer w.tick()
@@ -865,87 +865,17 @@ func (m Machine[S]) runTapeLog(t *testing.T, data []byte, stacks, logOps bool, s
 		}
 	}()
 	if !m.Bubble {
-		m.runOps(t, data, &applied, splits, out, h, log)
+		m.runOps(t, data, &applied, out, h, log)
 		return
 	}
-	synctest.Test(t, func(t *testing.T) { m.runOps(t, data, &applied, splits, out, h, log) })
+	synctest.Test(t, func(t *testing.T) { m.runOps(t, data, &applied, out, h, log) })
 }
 
 // Replay runs one input against a fresh system, as a subtest of t, and
 // reports whether it passed. It is what a saved corpus file needs to be
 // re-run by hand, and what a generated reproduction case calls.
 func (m Machine[S]) Replay(t *testing.T, data []byte) bool {
-	return t.Run("replay", func(t *testing.T) { m.runTape(t, data, true, nil, nil, nil, nil, nil) })
-}
-
-// Trace replays data against a fresh system and returns the names of
-// the ops it applied, in order, with rejected ops marked. It is the
-// decoded meaning of an input: the same thing a failing case logs,
-// available without failing.
-//
-// The replay applies the sequence for real, as [Machine.Exec] does,
-// and reports on a subtest of t if the input fails the machine. An op
-// that panics is reported and marked in the trace, not swallowed: an
-// input that crashes the machine is the most broken thing a corpus can
-// hold, and a trace that hid it would report it as decoding to nothing.
-//
-// Deprecated: Use [Machine.Exec] and the Name, Outcome and Reason of
-// its Records. For a Bubble machine, use [Machine.ExecTest].
-// Trace will be removed in v0.7.0.
-func (m Machine[S]) Trace(t *testing.T, data []byte) []string {
-	var applied []string
-	t.Run("trace", func(t *testing.T) {
-		// Under Bubble a goroutine the sequence left blocked panics out
-		// of synctest.Test after runOps has returned; recovering it here
-		// is what runTape does for the same reason. Op panics do not
-		// reach this: runOps reports them itself.
-		defer func() {
-			if r := recover(); r != nil {
-				t.Errorf("fuzztape: %v", r)
-			}
-		}()
-		m.runOpsMaybeBubbled(t, data, &applied)
-	})
-	return applied
-}
-
-// runOpsMaybeBubbled runs one input for its op names alone, without the
-// failure reporting runTape adds.
-func (m Machine[S]) runOpsMaybeBubbled(t *testing.T, data []byte, applied *[]string) {
-	if !m.Bubble {
-		m.runOps(t, data, applied, nil, nil, nil, nil)
-		return
-	}
-	synctest.Test(t, func(t *testing.T) { m.runOps(t, data, applied, nil, nil, nil, nil) })
-}
-
-// Splits reports the tape offsets at which the ops decoded from data
-// begin, by replaying data against a fresh system in a subtest of t, so
-// that data[splits[i]:splits[i+1]] holds the bytes of op i. Cutting or
-// splicing inputs at these offsets edits whole operations.
-//
-// The replay applies the sequence for real: Init runs, ops run, and if
-// the input fails the machine the failure is reported on the subtest.
-// Under Bubble each replay that fails its exit check leaves another
-// set of blocked goroutines behind in an abandoned bubble — bounded
-// and harmless, as for shrink attempts, but visible in goroutine
-// dumps.
-//
-// A terminal offset, just past the last byte the sequence consumed, is
-// appended only when the sequence ended on its own terms. If the input
-// ran out inside the last operation, that operation decoded part of
-// itself from zeros past the end and there is no trailing offset:
-// appending bytes there would be read by that operation rather than
-// starting a new one, so it is not a boundary a caller can graft onto.
-//
-// Deprecated: Use [Result.Splits] from [Machine.Exec], which holds the
-// same offsets. For a Bubble machine, use [Machine.ExecTest].
-// Splits will be removed in v0.7.0.
-func (m Machine[S]) Splits(t *testing.T, data []byte) []int {
-	m.OnExec = nil
-	var splits []int
-	t.Run("splits", func(t *testing.T) { m.runTape(t, data, false, &splits, nil, nil, nil, nil) })
-	return splits
+	return t.Run("replay", func(t *testing.T) { m.runTape(t, data, true, nil, nil, nil, nil) })
 }
 
 // bubbleStacks returns the stacks of the goroutines running in a
@@ -965,13 +895,11 @@ func bubbleStacks() string {
 
 // runOps runs one input under a test. It appends the name of each op it
 // applies to *applied, which outlives it so that the caller can report the
-// sequence even when the failure surfaces after runOps has returned. If
-// splits is non-nil it records each op's starting tape offset, plus one final
-// offset past the last byte consumed.
+// sequence even when the failure surfaces after runOps has returned.
 //
 // The execution itself is exec, shared with [Machine.Exec]; runOps only
 // supplies the test to report through and renders the history it accumulates.
-func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits *[]int, out *Result, h *health, log *choiceLog) {
+func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, out *Result, h *health, log *choiceLog) {
 	var result Result
 	e := &execution[S]{
 		reporter: testReporter{tb: tb},
@@ -991,7 +919,7 @@ func (m Machine[S]) runOps(tb *testing.T, data []byte, applied *[]string, splits
 	}()
 	tape := New(data)
 	tape.log = log
-	m.exec(&T{Tape: tape, report: e}, e, splits)
+	m.exec(&T{Tape: tape, report: e}, e, nil)
 }
 
 // shrink reduces a failing input while it keeps failing the same way.

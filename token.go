@@ -286,8 +286,8 @@ func parseReplayToken(tok string) (*replayToken, error) {
 }
 
 // userTestPath strips fuzztape-internal subtest elements (caseNNNN,
-// seed/<file>, replay, trace, splits) from a t.Name() path, preserving the
-// full user subtest hierarchy.
+// seed/<file>, replay) from a t.Name() path, preserving the full user
+// subtest hierarchy.
 func userTestPath(name string) string {
 	if name == "" {
 		return ""
@@ -305,7 +305,7 @@ func userTestPath(name string) string {
 
 func isInternalSubtest(seg string) bool {
 	switch seg {
-	case "seed", "replay", "trace", "splits":
+	case "seed", "replay":
 		return true
 	}
 	if len(seg) >= 5 && strings.HasPrefix(seg, "case") {
@@ -464,7 +464,7 @@ func (m Machine[S]) replay(t *testing.T, rt *replayToken, w *watchdog) (res Resu
 	t.Logf("fuzztape: replaying token (seed %d, %d bytes)", rt.seed, len(rt.data))
 	passed = t.Run("replay", func(t *testing.T) {
 		ran = true
-		m.runTape(t, rt.data, true, nil, &res, w, nil, &choiceLog{states: true})
+		m.runTape(t, rt.data, true, &res, w, nil, &choiceLog{states: true})
 	})
 	if !ran {
 		return res, ran, passed, nil

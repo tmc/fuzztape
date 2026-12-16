@@ -34,9 +34,6 @@ func TestSpanSplits(t *testing.T) {
 			if got := m.Exec(tt.data).Splits; !slices.Equal(got, tt.want) {
 				t.Errorf("Exec splits = %v, want %v", got, tt.want)
 			}
-			if got := m.Splits(t, tt.data); !slices.Equal(got, tt.want) {
-				t.Errorf("Splits = %v, want %v", got, tt.want)
-			}
 		})
 	}
 }

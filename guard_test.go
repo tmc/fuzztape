@@ -48,8 +48,10 @@ func TestRecordedOpArgsInAppliedAndDrawReport(t *testing.T) {
 		},
 	}
 	data := []byte{0, 1, 0, 2}
-	if tr := m.Trace(t, data); len(tr) == 0 || !strings.HasPrefix(tr[0], "add(") {
-		t.Errorf("Trace = %q, want add(<arg>) first", tr)
+	var applied []string
+	m.runOps(t, data, &applied, nil, nil, nil)
+	if len(applied) == 0 || !strings.HasPrefix(applied[0], "add(") {
+		t.Errorf("op sequence = %q, want add(<arg>) first", applied)
 	}
 	if rep, _ := m.draws(t, data); !strings.Contains(rep, "op 0 add(") {
 		t.Errorf("draws report missing recorded args:\n%s", rep)
