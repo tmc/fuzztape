@@ -12,6 +12,10 @@
     one op now logs "op sequence (1 ops)", not "(2 ops)". The search
     report now shows the note too, and a sequence with no ops and no
     note ends at the header line.
+  - Experimental `exp/racesched` is a variant of `sched` under which
+    -race reports races between the goroutines it schedules. Run the
+    machine through `racesched.Wrap` and start the test binary with
+    `racesched.Main`. It calls `T.OmitState` for each case.
 
 ## v0.6.0 (2026-12-13)
 
