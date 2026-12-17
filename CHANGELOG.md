@@ -16,6 +16,10 @@
   - `Machine.ExecTest` called inside a synctest bubble, where it cannot
     create its own, now reports a `PhaseInit` failure saying so. It
     reported a goroutine left blocked after an input that never ran.
+  - With `-fuzztape.failures=all`, the cases `Machine.Run` tries after
+    its first failure see the test's name in `T.Name`, as earlier cases
+    do. They saw "", so a machine that used the name could report a
+    failure that does not happen under the test.
 
 ## v0.7.0 (2026-12-17)
 

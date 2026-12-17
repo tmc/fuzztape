@@ -161,6 +161,37 @@ func TestReportFlakyFailure(t *testing.T) {
 	}
 }
 
+// TestRunAllKeepsName checks that with -fuzztape.failures=all, the cases
+// Run tries after its first failure see the name of the test in
+// T.Name, as the cases before it do.
+func TestRunAllKeepsName(t *testing.T) {
+	if os.Getenv("FUZZTAPE_CANARY") == "1" && os.Getenv("FUZZTAPE_ALL_NAME") == "1" {
+		t.Chdir(t.TempDir())
+		m := Machine[int]{
+			Init: func(*T) int { return 0 },
+			Ops: []Op[int]{{Name: "a", Apply: func(t *T, _ int) {
+				if t.Name() == "" {
+					t.Fatalf("T.Name is empty")
+				}
+				if t.Byte() == 0xff {
+					t.Fatalf("bug A")
+				}
+			}}},
+		}
+		m.Run(t, 300)
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run", "^TestRunAllKeepsName$", "-test.v", "-fuzztape.seed=name", "-fuzztape.failures=all")
+	cmd.Env = append(os.Environ(), "FUZZTAPE_CANARY=1", "FUZZTAPE_ALL_NAME=1")
+	b, err := cmd.CombinedOutput()
+	out := string(b)
+	if err == nil {
+		t.Fatalf("child passed; output:\n%s", out)
+	}
+	wantAll(t, out, "bug A", "1 distinct failure signature(s) across")
+	wantNone(t, out, "T.Name is empty")
+}
+
 // TestRunSearchDeadline checks that the search for more failures stops
 // halfway to the test's deadline. Every case takes 20ms and nearly all
 // fail the same way, so searching all 10000 would outlast the child's

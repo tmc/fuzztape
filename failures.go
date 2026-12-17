@@ -173,8 +173,11 @@ func (fs *failures) more() bool {
 // it stops at the first failure.
 func (m Machine[S]) again(t *testing.T, name string, data []byte, w *watchdog, fs *failures, sw *swarmState, bi *genBias, ru *valueReuse) (r Result, log *choiceLog, idx int, novel bool) {
 	log = &choiceLog{swarm: sw, bias: bi, reuse: ru}
+	// The case sees the name of the test that called Run, as it would
+	// have before the first failure.
+	parent := t.Name()
 	t.Run(name, func(t *testing.T) {
-		r = m.exec1(data, nil, log)
+		r = m.execute(data, nil, nil, log, parent)
 		w.tick()
 		if m.OnExec != nil {
 			m.OnExec(data, r)
