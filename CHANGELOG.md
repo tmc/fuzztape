@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.7.1 (unreleased)
+
+  - `T.Target` called from a goroutine no longer races with the
+    execution recording which op reached each label's best score.
+
 ## v0.7.0 (2026-12-17)
 
   - **Removed `Machine.Trace` and `Machine.Splits`**, deprecated since

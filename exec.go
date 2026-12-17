@@ -695,11 +695,9 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 		if t.log != nil {
 			t.log.swarm = nil
 			t.log.bias = nil
-			if len(e.result.targetOps) > 0 {
-				e.mu.Lock()
-				t.log.targetOps = e.result.targetOps
-				e.mu.Unlock()
-			}
+			e.mu.Lock()
+			t.log.targetOps = e.result.targetOps
+			e.mu.Unlock()
 		}
 		e.mu.Lock()
 		phase, op := e.phase, e.op
@@ -847,7 +845,7 @@ func (m Machine[S]) exec(t *T, e *execution[S], splits *[]int) {
 			reason, ok = apply(t, op, s)
 		}
 		t.closeSpans(0)
-		if t.log != nil && len(e.result.targetOps) > 0 {
+		if t.log != nil {
 			e.mu.Lock()
 			t.log.targetOps = e.result.targetOps
 			e.mu.Unlock()

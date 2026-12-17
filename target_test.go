@@ -575,3 +575,33 @@ func TestStatelessTargetEscapesLocalOptimum(t *testing.T) {
 		}
 	})
 }
+
+// TestTargetFromGoroutine checks that T.Target called from a goroutine
+// while an op, a Check or the cleanups run does not race with the
+// execution publishing the op index of each label. Run it with -race.
+func TestTargetFromGoroutine(t *testing.T) {
+	score := func(v *T, _ int) {
+		done := make(chan struct{})
+		v.Cleanup(func() { <-done })
+		go func() {
+			defer close(done)
+			v.Target(1, "score")
+		}()
+	}
+	for _, stage := range []string{"Apply", "Check"} {
+		t.Run(stage, func(t *testing.T) {
+			m := Machine[int]{
+				Init:   func(*T) int { return 0 },
+				Ops:    []Op[int]{{Name: "one", Apply: func(*T, int) {}}},
+				MaxOps: 1,
+				Health: Health{MaxOverrun: 1},
+			}
+			if stage == "Apply" {
+				m.Ops[0].Apply = score
+			} else {
+				m.Check = score
+			}
+			m.Run(t, 50)
+		})
+	}
+}
