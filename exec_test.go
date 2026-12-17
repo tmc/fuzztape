@@ -674,6 +674,55 @@ func TestExecTestBubble(t *testing.T) {
 	}
 }
 
+// TestExecTestNoBubble checks that when ExecTest, or Run's execution of
+// a case, cannot create its bubble, here because it is called inside one,
+// the input does not run and the failure says why, rather than reporting
+// a goroutine left blocked at the end of an input.
+func TestExecTestNoBubble(t *testing.T) {
+	m := Machine[int]{
+		Bubble: true,
+		Init:   func(*T) int { return 0 },
+		Ops:    []Op[int]{{Name: "a", Apply: func(*T, int) {}}},
+	}
+	synctest.Test(t, func(t *testing.T) {
+		for name, exec := range map[string]func() Result{
+			"ExecTest":    func() Result { return m.ExecTest(t, []byte{0}) },
+			"execTHealth": func() Result { return m.execTHealth(t, []byte{0}, nil, nil, nil, nil) },
+		} {
+			r := exec()
+			f := r.Failure
+			if f == nil {
+				t.Errorf("%s inside a bubble: records %v, no failure", name, r.Records)
+				continue
+			}
+			if f.Phase != PhaseInit || f.Op != -1 || len(r.Records) != 0 ||
+				!strings.Contains(f.Message, "synctest.Run called from within") || strings.Contains(f.format, "deadlock") {
+				t.Errorf("%s inside a bubble: records %v, failure %v (format %q); want a PhaseInit failure saying why, not a deadlock", name, r.Records, f, f.format)
+			}
+		}
+	})
+}
+
+// TestExecTestBlockedOp checks that an op that blocks forever in the
+// bubble is reported as the bubble's deadlock, not as a bubble that
+// could not be created.
+func TestExecTestBlockedOp(t *testing.T) {
+	m := Machine[int]{
+		Bubble: true,
+		Init:   func(*T) int { return 0 },
+		Ops:    []Op[int]{{Name: "block", Apply: func(*T, int) { <-make(chan struct{}) }}},
+	}
+	for name, exec := range map[string]func() Result{
+		"ExecTest":    func() Result { return m.ExecTest(t, []byte{0}) },
+		"execTHealth": func() Result { return m.execTHealth(t, []byte{0}, nil, nil, nil, nil) },
+	} {
+		f := exec().Failure
+		if f == nil || f.Phase != PhaseCleanup || f.format != "fuzztape: bubble deadlock" {
+			t.Errorf("%s of a blocked op: failure %v; want a PhaseCleanup bubble deadlock", name, f)
+		}
+	}
+}
+
 func TestOnExecReplay(t *testing.T) {
 	data := []byte{0, 7, 0, 8}
 	calls := 0

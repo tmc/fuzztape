@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 )
@@ -281,8 +282,12 @@ func (m Machine[S]) ExecTest(t *testing.T, data []byte) (r Result) {
 	if !m.Bubble {
 		return m.Exec(data)
 	}
-	defer catchBubbleFailure(&r)
-	synctest.Test(t, func(*testing.T) { r = m.Exec(data) })
+	var entered atomic.Bool
+	defer catchBubbleFailure(&r, &entered)
+	synctest.Test(t, func(*testing.T) {
+		entered.Store(true)
+		r = m.Exec(data)
+	})
 	return r
 }
 

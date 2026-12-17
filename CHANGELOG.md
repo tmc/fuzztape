@@ -13,6 +13,9 @@
     that takes a sync of the parent, as `MkdirAll` documents. A test
     that relied on it now draws one more choice at `Crash`, so its
     saved inputs may decode differently.
+  - `Machine.ExecTest` called inside a synctest bubble, where it cannot
+    create its own, now reports a `PhaseInit` failure saying so. It
+    reported a goroutine left blocked after an input that never ran.
 
 ## v0.7.0 (2026-12-17)
 

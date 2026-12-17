@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -738,15 +739,33 @@ func (m Machine[S]) execTHealth(t *testing.T, data []byte, w *watchdog, splits *
 	if !m.Bubble {
 		return m.execute(data, splits, h, log, t.Name())
 	}
-	defer catchBubbleFailure(&r)
-	synctest.Test(t, func(*testing.T) { r = m.execute(data, splits, h, log, t.Name()) })
+	var entered atomic.Bool
+	defer catchBubbleFailure(&r, &entered)
+	synctest.Test(t, func(*testing.T) {
+		entered.Store(true)
+		r = m.execute(data, splits, h, log, t.Name())
+	})
 	return r
 }
 
-// catchBubbleFailure records a panic from the bubble's exit check
-// unless the input already failed.
-func catchBubbleFailure(r *Result) {
-	if p := recover(); p != nil && r.Failure == nil {
+// catchBubbleFailure records a panic from synctest.Test. If the bubble
+// was entered, the panic is from its deadlock check, and it is recorded
+// unless the input already failed. If not, synctest.Test refused to
+// create the bubble, as it does inside another.
+func catchBubbleFailure(r *Result, entered *atomic.Bool) {
+	p := recover()
+	if p == nil {
+		return
+	}
+	if !entered.Load() {
+		*r = Result{Failure: &Failure{
+			Phase:   PhaseInit,
+			Op:      -1,
+			Message: fmt.Sprintf("fuzztape: could not create a synctest bubble: %v", p),
+		}}
+		return
+	}
+	if r.Failure == nil {
 		r.Failure = &Failure{
 			Phase:   PhaseCleanup,
 			Op:      len(r.Records) - 1,
