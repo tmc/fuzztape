@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.7.0 (unreleased)
+## v0.7.0 (2026-12-17)
 
   - **Removed `Machine.Trace` and `Machine.Splits`**, deprecated since
     v0.4.0. Use `Machine.Exec`: the `Name`, `Outcome` and `Reason` of
