@@ -979,3 +979,217 @@ func TestCrashFSOverwriteAfterCut(t *testing.T) {
 		})
 	}
 }
+
+// TestCrashFSSyncDirOrder checks that a directory entry made durable by
+// SyncDir survives a crash only along with the entries of the directories
+// above it, whatever order the directories are synced in, and that
+// syncing a directory does not make its own entry in its parent durable.
+func TestCrashFSSyncDirOrder(t *testing.T) {
+	mkdir := func(name string) func(*testing.T, *crashfs.FS) {
+		return func(t *testing.T, c *crashfs.FS) {
+			if err := c.MkdirAll(name, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	syncDir := func(names ...string) func(*testing.T, *crashfs.FS) {
+		return func(t *testing.T, c *crashfs.FS) {
+			for _, name := range names {
+				if err := c.SyncDir(name); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	create := func(name, body string) func(*testing.T, *crashfs.FS) {
+		return func(t *testing.T, c *crashfs.FS) {
+			f, err := c.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o644)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Write([]byte(body)); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	rename := func(from, to string) func(*testing.T, *crashfs.FS) {
+		return func(t *testing.T, c *crashfs.FS) {
+			if err := c.Rename(from, to); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	remove := func(name string) func(*testing.T, *crashfs.FS) {
+		return func(t *testing.T, c *crashfs.FS) {
+			if err := c.Remove(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tests := []struct {
+		name    string
+		steps   []func(*testing.T, *crashfs.FS)
+		tape    []byte            // after the byte choosing the crash op
+		exist   map[string]string // path to file contents, "" for a directory
+		missing []string
+	}{
+		{
+			name:  "child synced before parents",
+			steps: []func(*testing.T, *crashfs.FS){mkdir("a/b"), syncDir("a/b", "a", ".")},
+			exist: map[string]string{"a": "", "a/b": ""},
+		},
+		{
+			name:  "parents synced before child",
+			steps: []func(*testing.T, *crashfs.FS){mkdir("a/b"), syncDir(".", "a", "a/b")},
+			exist: map[string]string{"a": "", "a/b": ""},
+		},
+		{
+			name:    "own entry needs parent sync",
+			steps:   []func(*testing.T, *crashfs.FS){mkdir("a"), syncDir("a")},
+			missing: []string{"a"},
+		},
+		{
+			name:    "synced child lost with unsynced parent",
+			steps:   []func(*testing.T, *crashfs.FS){mkdir("a/b"), syncDir("a")},
+			missing: []string{"a", "a/b"},
+		},
+		{
+			name:  "synced child kept with surviving parent",
+			steps: []func(*testing.T, *crashfs.FS){mkdir("a/b"), syncDir("a")},
+			tape:  []byte{1}, // keep the entry a; a/b draws nothing
+			exist: map[string]string{"a": "", "a/b": ""},
+		},
+		{
+			name: "rename synced at target first",
+			steps: []func(*testing.T, *crashfs.FS){
+				mkdir("src"), mkdir("dst"), syncDir("."),
+				create("src/x", "ok"), rename("src/x", "dst/y"), syncDir("dst", "src"),
+			},
+			exist:   map[string]string{"dst/y": "ok"},
+			missing: []string{"src/x"},
+		},
+		{
+			name: "rename synced at source first",
+			steps: []func(*testing.T, *crashfs.FS){
+				mkdir("src"), mkdir("dst"), syncDir("."),
+				create("src/x", "ok"), rename("src/x", "dst/y"), syncDir("src", "dst"),
+			},
+			exist:   map[string]string{"dst/y": "ok"},
+			missing: []string{"src/x"},
+		},
+		{
+			name: "rename synced at target only",
+			steps: []func(*testing.T, *crashfs.FS){
+				mkdir("src"), mkdir("dst"), syncDir("."),
+				create("src/x", "ok"), rename("src/x", "dst/y"), syncDir("dst"),
+			},
+			exist:   map[string]string{"dst/y": "ok"},
+			missing: []string{"src/x"},
+		},
+		{
+			name: "renames synced at final target only",
+			steps: []func(*testing.T, *crashfs.FS){
+				mkdir("src"), mkdir("mid"), mkdir("dst"), syncDir("."),
+				create("src/x", "ok"), rename("src/x", "mid/x"), rename("mid/x", "dst/y"),
+				syncDir("dst"),
+			},
+			exist:   map[string]string{"dst/y": "ok"},
+			missing: []string{"src/x", "mid/x"},
+		},
+		{
+			name: "unsynced create kept with rename synced at target",
+			steps: []func(*testing.T, *crashfs.FS){
+				mkdir("src"), mkdir("dst"), syncDir("."),
+				create("src/x", "ok"), rename("src/x", "dst/y"), syncDir("dst"),
+			},
+			tape:    []byte{1}, // a create the rename made durable draws nothing
+			exist:   map[string]string{"dst/y": "ok"},
+			missing: []string{"src/x"},
+		},
+		{
+			name: "file created under directories synced first",
+			steps: []func(*testing.T, *crashfs.FS){
+				mkdir("a/d"), create("a/d/f", "ok"), syncDir("a/d", "a", "."),
+			},
+			exist: map[string]string{"a/d/f": "ok"},
+		},
+		{
+			name: "remove after rename synced at target first",
+			steps: []func(*testing.T, *crashfs.FS){
+				mkdir("src"), mkdir("dst"), syncDir("."),
+				create("src/x", "ok"), rename("src/x", "dst/y"), remove("dst/y"),
+				syncDir("dst", "src"),
+			},
+			missing: []string{"src/x", "dst/y"},
+		},
+		{
+			name: "create after rename synced at target first",
+			steps: []func(*testing.T, *crashfs.FS){
+				mkdir("src"), mkdir("dst"), syncDir("."),
+				create("src/x", "old"), rename("src/x", "dst/y"), remove("dst/y"),
+				create("dst/y", "new"), syncDir("dst", "src"),
+			},
+			exist:   map[string]string{"dst/y": "new"},
+			missing: []string{"src/x"},
+		},
+		{
+			name: "directory removal synced before its files",
+			steps: []func(*testing.T, *crashfs.FS){
+				mkdir("d"), create("d/f", "ok"), syncDir(".", "d"),
+				remove("d/f"), remove("d"), syncDir("."),
+			},
+			tape:    []byte{1}, // apply the removal of d/f
+			missing: []string{"d", "d/f"},
+		},
+		{
+			name: "directory removal waits for its files",
+			steps: []func(*testing.T, *crashfs.FS){
+				mkdir("d"), create("d/f", "ok"), syncDir(".", "d"),
+				remove("d/f"), remove("d"), syncDir("."),
+			},
+			exist: map[string]string{"d": "", "d/f": "ok"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfs := crashfs.New()
+			for _, step := range tt.steps {
+				step(t, cfs)
+			}
+			m := fuzztape.Machine[*crashfs.FS]{
+				Init:   func(*fuzztape.T) *crashfs.FS { return cfs },
+				Ops:    []fuzztape.Op[*crashfs.FS]{crashOp()},
+				MaxOps: 1,
+			}
+			tape := append([]byte{0}, tt.tape...)
+			tape = append(tape, make([]byte, 16)...)
+			if f := m.Exec(tape).Failure; f != nil {
+				t.Fatal(f)
+			}
+			for name, body := range tt.exist {
+				fi, err := cfs.Stat(name)
+				if err != nil {
+					t.Errorf("Stat(%q) after crash: %v", name, err)
+					continue
+				}
+				if fi.IsDir() {
+					continue
+				}
+				if got, err := fs.ReadFile(cfs, name); err != nil || string(got) != body {
+					t.Errorf("ReadFile(%q) after crash = %q, %v; want %q", name, got, err, body)
+				}
+			}
+			for _, name := range tt.missing {
+				if _, err := cfs.Stat(name); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("Stat(%q) after crash = %v, want ErrNotExist", name, err)
+				}
+			}
+		})
+	}
+}

@@ -82,6 +82,13 @@ type pendingOp struct {
 	newDir  string
 	newPath string
 	mode    fs.FileMode
+
+	// synced marks a directory operation SyncDir has made durable
+	// that still waits for the entry it depends on (its parent
+	// directory, or the file it renames or removes) to become
+	// durable. It draws nothing at Crash and applies only if that
+	// entry is durable by then.
+	synced bool
 }
 
 // New returns a new empty FS with no faults armed.
@@ -458,7 +465,9 @@ func (c *FS) MkdirAll(name string, perm fs.FileMode) error {
 
 // Rename atomically renames oldpath to newpath in the live view. If newpath
 // already exists as a regular file, it is replaced. The rename is pending
-// until [FS.SyncDir] is called on the enclosing directory.
+// until [FS.SyncDir] is called on either directory. As on a journaling
+// file system, a durable rename makes the file durable at newpath, even
+// if the entry that created it at oldpath was never synced.
 func (c *FS) Rename(oldpath, newpath string) error {
 	if !fs.ValidPath(oldpath) || oldpath == "." {
 		return &fs.PathError{Op: "rename", Path: oldpath, Err: fs.ErrInvalid}
@@ -500,6 +509,7 @@ func (c *FS) Rename(oldpath, newpath string) error {
 		newDir:  newDir,
 		newPath: newpath,
 		ino:     ino,
+		mode:    c.live.inodes[ino].mode,
 	})
 	return nil
 }
@@ -558,7 +568,16 @@ func (c *FS) dirEmptyLocked(st fsState, dir string) bool {
 
 // SyncDir flushes all pending directory entries (creations, renames,
 // removals, and subdirectory creations) belonging to dir to durable state.
+// It does not flush the entry for dir itself, which belongs to its parent.
 // File data is flushed separately via [File.Sync].
+//
+// An entry SyncDir flushes depends on the entries of the directories
+// above it, and a removal also on the entry it removes. Until those are
+// durable too, the flushed entry survives a [FS.Crash] only if they do.
+// Syncing dir never makes those entries durable. A rename is the one
+// exception: it commits the file with it, as on a journaling file
+// system, so the file survives at its new name even if the entries that
+// created it, or renamed it earlier, were never synced.
 func (c *FS) SyncDir(dir string) error {
 	if !fs.ValidPath(dir) {
 		return &fs.PathError{Op: "syncdir", Path: dir, Err: fs.ErrInvalid}
@@ -577,29 +596,55 @@ func (c *FS) SyncDir(dir string) error {
 		return &fs.PathError{Op: "syncdir", Path: dir, Err: fs.ErrNotExist}
 	}
 
+	for i := range c.pending {
+		op := &c.pending[i]
+		switch op.kind {
+		case pendingMkdir, pendingCreate, pendingRemove:
+			op.synced = op.synced || op.dir == dir
+		case pendingRename:
+			op.synced = op.synced || op.oldDir == dir || op.newDir == dir
+		}
+	}
+
+	// Apply the synced operations whose dependencies are durable, in
+	// the order they were issued. Dependencies are issued before the
+	// operations that need them, so one pass suffices. An operation
+	// that waits keeps the later ones on the same path waiting too, so
+	// none overtakes it.
+	var waiting map[string]bool
 	remaining := c.pending[:0]
 	for _, op := range c.pending {
-		switch op.kind {
-		case pendingMkdir:
-			if op.dir == dir || op.path == dir {
-				applyDirOp(&c.durable, op)
+		if op.synced {
+			paths := op.paths()
+			if !slices.ContainsFunc(paths, func(p string) bool { return waiting[p] }) && applyDirOp(&c.durable, op) {
+				if op.kind == pendingRename {
+					// The file is durable under its new name; the
+					// earlier operations that named it are done.
+					remaining = slices.DeleteFunc(remaining, func(o pendingOp) bool {
+						return (o.kind == pendingCreate || o.kind == pendingRename) && o.ino == op.ino
+					})
+				}
 				continue
 			}
-		case pendingCreate, pendingRemove:
-			if op.dir == dir {
-				applyDirOp(&c.durable, op)
-				continue
+			if waiting == nil {
+				waiting = make(map[string]bool)
 			}
-		case pendingRename:
-			if op.oldDir == dir || op.newDir == dir {
-				applyDirOp(&c.durable, op)
-				continue
+			for _, p := range paths {
+				waiting[p] = true
 			}
 		}
 		remaining = append(remaining, op)
 	}
 	c.pending = remaining
 	return nil
+}
+
+// paths returns the paths of the entries a directory operation changes.
+func (op *pendingOp) paths() []string {
+	if op.kind == pendingRename {
+		return []string{op.oldPath, op.newPath}
+	}
+	return []string{op.path}
 }
 
 // Crash simulates a power cut using choices drawn from t.Tape.
@@ -618,7 +663,8 @@ func (c *FS) SyncDir(dir string) error {
 // usual, but only bytes below the surviving file size can persist.
 // A truncate or directory operation draws t.IntN(2): 0 drops it and
 // 1 applies it. An operation that Sync or SyncDir already made durable
-// draws nothing.
+// draws nothing; one SyncDir flushed before the entries it depends on
+// were durable survives if they do.
 //
 // Remaining unsynced state is discarded, all open [File] handles
 // are invalidated (subsequent calls return [fs.ErrClosed]), and the
@@ -687,7 +733,7 @@ func (c *FS) Crash(t *fuzztape.T) {
 				cut[op.ino] = true
 			}
 		case pendingMkdir, pendingCreate, pendingRename, pendingRemove:
-			if t.IntN(2) == 1 {
+			if op.synced || t.IntN(2) == 1 {
 				applyDirOp(&c.durable, op)
 			}
 		}
@@ -735,11 +781,14 @@ func applyTruncate(st *fsState, ino uint64, size int64, mode fs.FileMode) {
 	}
 }
 
-func applyDirOp(st *fsState, op pendingOp) {
+// applyDirOp applies op to st and reports whether it could: whether
+// the entries it depends on are in st.
+func applyDirOp(st *fsState, op pendingOp) bool {
 	switch op.kind {
 	case pendingMkdir:
 		if _, ok := st.dirs[op.dir]; ok {
 			st.dirs[op.path] = op.mode
+			return true
 		}
 	case pendingCreate:
 		if _, ok := st.dirs[op.dir]; ok {
@@ -747,19 +796,28 @@ func applyDirOp(st *fsState, op pendingOp) {
 				st.inodes[op.ino] = &inode{mode: op.mode}
 			}
 			st.files[op.path] = op.ino
+			return true
 		}
 	case pendingRename:
+		// The file ends up durable at newPath alone, whether or not
+		// the entries that named it before were durable.
 		if _, ok := st.dirs[op.newDir]; !ok {
-			return
+			return false
 		}
-		if ino, ok := st.files[op.oldPath]; ok {
-			delete(st.files, op.oldPath)
-			st.files[op.newPath] = ino
+		for p, ino := range st.files {
+			if ino == op.ino {
+				delete(st.files, p)
+			}
 		}
+		if st.inodes[op.ino] == nil {
+			st.inodes[op.ino] = &inode{mode: op.mode}
+		}
+		st.files[op.newPath] = op.ino
+		return true
 	case pendingRemove:
 		if _, ok := st.files[op.path]; ok {
 			delete(st.files, op.path)
-			return
+			return true
 		}
 		if _, ok := st.dirs[op.path]; ok {
 			// Only remove if empty in durable state.
@@ -780,9 +838,11 @@ func applyDirOp(st *fsState, op pendingOp) {
 			}
 			if empty {
 				delete(st.dirs, op.path)
+				return true
 			}
 		}
 	}
+	return false
 }
 
 func gcInodes(st *fsState) {

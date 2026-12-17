@@ -4,6 +4,15 @@
 
   - `T.Target` called from a goroutine no longer races with the
     execution recording which op reached each label's best score.
+  - `crashfs.FS.SyncDir` no longer loses an entry synced before the
+    directories above it, or the file it removes, are durable: the
+    entry now survives a crash if they do. A synced rename commits the
+    file with it, as on a journaling file system: the file survives at
+    its new name even if its creation was never synced. Syncing a
+    directory no longer makes its own entry in its parent durable;
+    that takes a sync of the parent, as `MkdirAll` documents. A test
+    that relied on it now draws one more choice at `Crash`, so its
+    saved inputs may decode differently.
 
 ## v0.7.0 (2026-12-17)
 
