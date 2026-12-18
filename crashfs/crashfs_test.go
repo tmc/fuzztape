@@ -1139,6 +1139,18 @@ func TestCrashFSSyncDirOrder(t *testing.T) {
 			missing: []string{"src/x"},
 		},
 		{
+			name: "unsynced remove of a replaced file",
+			steps: []func(*testing.T, *crashfs.FS){
+				mkdir("src"), mkdir("dst"), syncDir("."),
+				create("dst/y", "old"), syncDir("dst"),
+				remove("dst/y"), create("src/x", "new"), rename("src/x", "dst/y"),
+				syncDir("src"),
+			},
+			tape:    []byte{1}, // apply the removal of the old dst/y
+			exist:   map[string]string{"dst/y": "new"},
+			missing: []string{"src/x"},
+		},
+		{
 			name: "directory removal synced before its files",
 			steps: []func(*testing.T, *crashfs.FS){
 				mkdir("d"), create("d/f", "ok"), syncDir(".", "d"),

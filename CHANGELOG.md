@@ -13,6 +13,8 @@
     that takes a sync of the parent, as `MkdirAll` documents. A test
     that relied on it now draws one more choice at `Crash`, so its
     saved inputs may decode differently.
+  - A `crashfs` file removal that survives a crash no longer deletes a
+    newer file that a synced rename put in its place.
   - `Machine.ExecTest` called inside a synctest bubble, where it cannot
     create its own, now reports a `PhaseInit` failure saying so. It
     reported a goroutine left blocked after an input that never ran.

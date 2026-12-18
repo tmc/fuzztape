@@ -528,12 +528,13 @@ func (c *FS) Remove(name string) error {
 	if err := c.takeFaultLocked("remove", name); err != nil {
 		return err
 	}
-	if _, ok := c.live.files[name]; ok {
+	if ino, ok := c.live.files[name]; ok {
 		delete(c.live.files, name)
 		c.pending = append(c.pending, pendingOp{
 			kind: pendingRemove,
 			dir:  path.Dir(name),
 			path: name,
+			ino:  ino,
 		})
 		return nil
 	}
@@ -815,7 +816,9 @@ func applyDirOp(st *fsState, op pendingOp) bool {
 		st.files[op.newPath] = op.ino
 		return true
 	case pendingRemove:
-		if _, ok := st.files[op.path]; ok {
+		// A file removal removes the file it removed in the live view,
+		// not one a later rename put in its place.
+		if ino, ok := st.files[op.path]; ok && ino == op.ino {
 			delete(st.files, op.path)
 			return true
 		}
