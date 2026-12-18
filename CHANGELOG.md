@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.7.1 (unreleased)
+## v0.7.1 (2026-12-17)
 
   - `T.Target` called from a goroutine no longer races with the
     execution recording which op reached each label's best score.
