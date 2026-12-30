@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.7.2 (2026-12-30)
+
+  - A predicate passed to `Machine.Shrink` now receives the same
+    `Result.Splits` op offsets as `Machine.Exec` for each input.
+    The slice was always nil, so a predicate that checked the
+    boundaries could reject even the starting input.
+
 ## v0.7.1 (2026-12-17)
 
   - `T.Target` called from a goroutine no longer races with the
