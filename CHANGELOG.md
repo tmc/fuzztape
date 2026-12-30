@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.8.0 (2026-12-30)
+
+  - `faults.Point` lets a call fail once or keep failing across retries,
+    immediately or after a chosen number of successful calls.
+    `faults.FailOp` draws the fault from the tape.
+  - `Machine.ShrinkWithObserver` calls a function with a copy of each
+    input the shrinker accepts as an improvement. It skips rejected
+    attempts and rechecks.
+
 ## v0.7.2 (2026-12-30)
 
   - A predicate passed to `Machine.Shrink` now receives the same
