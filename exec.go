@@ -339,6 +339,18 @@ func inBubble() (ok bool) {
 // shrunk inside a bubble the caller creates; outside one, Shrink returns
 // data.
 func (m Machine[S]) Shrink(data []byte, fails func(Result) bool) []byte {
+	return m.ShrinkWithObserver(data, fails, nil)
+}
+
+// ShrinkWithObserver is like [Machine.Shrink], but calls accepted each
+// time the search replaces its best input. It omits the starting input,
+// rejected candidates and rechecks. A smaller sequence of choices can
+// take more bytes to encode.
+//
+// If accepted is non-nil, it runs synchronously before the next attempt
+// and receives its own copy of the input. It is never called if the
+// starting input does not satisfy fails or cannot be shrunk.
+func (m Machine[S]) ShrinkWithObserver(data []byte, fails func(Result) bool, accepted func([]byte)) []byte {
 	if m.Bubble && !inBubble() {
 		return data
 	}
@@ -359,7 +371,7 @@ func (m Machine[S]) Shrink(data []byte, fails func(Result) bool) []byte {
 			return data
 		}
 	}
-	return shrinkInput(data, attempt, func() bool { return false }, nil)
+	return shrinkInput(data, attempt, func() bool { return false }, nil, accepted)
 }
 
 // exec1 runs one input outside a test, recording tape offsets in splits if it

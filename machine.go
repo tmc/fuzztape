@@ -196,8 +196,8 @@ type Machine[S any] struct {
 	// failure. See [Record.State] for when snapshots are available.
 	//
 	// OnExec must not modify data or r. Copy any data you keep.
-	// [Machine.Exec], [Machine.ExecTest] and [Machine.Shrink] do not
-	// call OnExec.
+	// [Machine.Exec], [Machine.ExecTest], [Machine.Shrink] and
+	// [Machine.ShrinkWithObserver] do not call OnExec.
 	OnExec func(data []byte, r Result)
 	steeringConfig
 }
@@ -1199,7 +1199,13 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 		late = late || !time.Now().Before(lateAt)
 		return late
 	}
-	return shrinkInput(data, attempt, func() bool { return stopped }, isLate)
+	return shrinkInput(data, attempt, func() bool { return stopped }, isLate, nil)
+}
+
+func notifyAccepted(accepted func([]byte), d []byte) {
+	if accepted != nil {
+		accepted(slices.Clone(d))
+	}
 }
 
 // shrinkInput is the search Run's shrinking and [Machine.Shrink] share:
@@ -1209,7 +1215,7 @@ func (m Machine[S]) reduce(t *testing.T, data []byte, w *watchdog, want *Failure
 // reports that attempt has stopped running inputs, at a deadline. late,
 // if non-nil, reports that the deadline is near, where the search only
 // deletes spans and skips the byte passes.
-func shrinkInput(data []byte, attempt func(d []byte, splits *[]int, log *choiceLog) bool, stopped, late func() bool) []byte {
+func shrinkInput(data []byte, attempt func(d []byte, splits *[]int, log *choiceLog) bool, stopped, late func() bool, accepted func([]byte)) []byte {
 	attempts := 0
 	splitsOf := func(d []byte) []int {
 		var splits []int
@@ -1227,6 +1233,7 @@ func shrinkInput(data []byte, attempt func(d []byte, splits *[]int, log *choiceL
 			return d
 		}
 		if end := log.consumed(); end < len(d) && attempt(d[:end], nil, nil) {
+			notifyAccepted(accepted, d[:end])
 			return d[:end]
 		}
 		return d
@@ -1237,6 +1244,7 @@ func shrinkInput(data []byte, attempt func(d []byte, splits *[]int, log *choiceL
 			return log, attempt(d, nil, log)
 		}
 		if s, ok := newChoiceShrinker(data, choiceBudget, run); ok {
+			s.keep = accepted
 			s.renew, s.limit, s.late = choiceBudget, choiceMaxAttempts, late
 			s.shrink()
 			if s.isLate() {
@@ -1256,7 +1264,14 @@ func shrinkInput(data []byte, attempt func(d []byte, splits *[]int, log *choiceL
 	// shrinking their result again returns it unchanged. Each round
 	// that changes the input makes it shorter, or the same length with
 	// a lower byte, so the rounds end; bytesRounds bounds them anyway.
-	fails := func(d []byte) bool { attempts++; return attempt(d, nil, nil) }
+	fails := func(d []byte) bool {
+		attempts++
+		if !attempt(d, nil, nil) {
+			return false
+		}
+		notifyAccepted(accepted, d)
+		return true
+	}
 	splits := func(d []byte) []int { attempts++; return splitsOf(d) }
 	for range bytesRounds {
 		out := trim(shrinkBytes(data, &attempts, fails, splits))

@@ -286,6 +286,19 @@ func ExampleMachine_Shrink() {
 	// check (op 3): overflow: 4 items
 }
 
+func ExampleMachine_ShrinkWithObserver() {
+	m := fuzztape.Machine[struct{}]{
+		Init: func(*fuzztape.T) struct{} { return struct{}{} },
+		Ops:  []fuzztape.Op[struct{}]{{Name: "fail", Apply: func(t *fuzztape.T, _ struct{}) { t.Fatalf("failed") }}},
+	}
+	var history [][]byte
+	small := m.ShrinkWithObserver([]byte{1, 2, 3}, nil, func(data []byte) {
+		history = append(history, data)
+	})
+	fmt.Println(len(history) > 0 && slices.Equal(history[len(history)-1], small))
+	// Output: true
+}
+
 // A foreign consumer — a subprocess, a C library — decodes the
 // remaining bytes itself and reports how many it used, and Advance
 // leaves the tape where its own reads would have.

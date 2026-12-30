@@ -72,6 +72,8 @@ type choiceShrinker struct {
 	log  *choiceLog
 	key  shrinkKey
 
+	keep func([]byte) // if non-nil, called for each new best input
+
 	// run executes d with a choice log attached and reports whether it
 	// fails the way the original input did.
 	run      func(d []byte) (*choiceLog, bool)
@@ -151,6 +153,7 @@ func (s *choiceShrinker) try(d []byte) bool {
 // found, and renews the attempt budget.
 func (s *choiceShrinker) accept(d []byte, log *choiceLog, k shrinkKey) {
 	s.data, s.log, s.key = d, log, k
+	notifyAccepted(s.keep, d)
 	if s.renew > 0 {
 		s.budget = max(s.budget, min(s.attempts+s.renew, s.limit))
 	}

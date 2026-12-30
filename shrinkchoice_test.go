@@ -298,7 +298,7 @@ func TestShrinkLateDeletesOnly(t *testing.T) {
 			}
 			return want.sameAs(r.Failure)
 		}
-		return shrinkInput(in, attempt, func() bool { return false }, late), attempts
+		return shrinkInput(in, attempt, func() bool { return false }, late, nil), attempts
 	}
 	args := func(d []byte) string {
 		var out []string
@@ -319,4 +319,87 @@ func TestShrinkLateDeletesOnly(t *testing.T) {
 		t.Errorf("late shrink made %d attempts, full %d; want fewer", lateAttempts, fullAttempts)
 	}
 	t.Logf("attempts: full %d, delete-only %d", fullAttempts, lateAttempts)
+}
+
+func TestShrinkWithObserver(t *testing.T) {
+	for _, mode := range []string{"choices", "bytes"} {
+		t.Run(mode, func(t *testing.T) {
+			setShrink(t, mode)
+			var current []byte
+			m := Machine[struct{}]{
+				Init: func(ft *T) struct{} {
+					current = slices.Clone(ft.Tape.Remaining())
+					return struct{}{}
+				},
+				Ops: []Op[struct{}]{{Name: "read", Apply: func(ft *T, _ struct{}) { ft.Tape.IntN(9) }}},
+			}
+			data := []byte{8, 7, 6, 5, 4, 3, 2, 1}
+			var calls [][]byte
+			fails := func(Result) bool {
+				calls = append(calls, current)
+				return len(current) >= 2
+			}
+			want := m.Shrink(slices.Clone(data), fails)
+			plain := calls
+			calls = nil
+			last := slices.Clone(data)
+			got := m.ShrinkWithObserver(data, fails, func(d []byte) {
+				if !slices.Equal(d, current) || slices.Equal(last, d) || len(d) < 2 {
+					t.Fatalf("reported %x after %x, current %x", d, last, current)
+				}
+				last = slices.Clone(d)
+				clear(d)
+			})
+			if !slices.EqualFunc(calls, plain, slices.Equal[[]byte]) || !slices.Equal(got, want) || !slices.Equal(last, got) || slices.Equal(last, data) {
+				t.Fatalf("got %x, last %x, want %x, calls %d vs %d", got, last, want, len(calls), len(plain))
+			}
+			for _, pred := range []func(Result) bool{nil, func(Result) bool { return false }} {
+				m.ShrinkWithObserver(data, pred, func(d []byte) { t.Fatalf("accepted %x on passing input", d) })
+			}
+		})
+	}
+}
+
+func TestShrinkHistory(t *testing.T) {
+	for _, mode := range []string{"bytes", "choices"} {
+		t.Run(mode, func(t *testing.T) {
+			setShrink(t, mode)
+			m := Machine[int]{
+				MaxOps: 1,
+				Init:   func(*T) int { return 0 },
+				Ops:    []Op[int]{{Name: "fail", Apply: func(ft *T, _ int) { ft.Fatalf("failed") }}},
+			}
+			// An op needs a selector. Once it is zero only the unused tail
+			// can be dropped. The observer owns the slice it receives.
+			calls := 0
+			got := m.ShrinkWithObserver([]byte{0, 9}, nil, func(d []byte) {
+				calls++
+				if !slices.Equal(d, []byte{0}) {
+					t.Fatalf("accepted %x, want 00", d)
+				}
+				d[0] = 9
+			})
+			if calls != 1 || !slices.Equal(got, []byte{0}) {
+				t.Fatalf("got %x in %d updates, want 00 in one", got, calls)
+			}
+			m.ShrinkWithObserver(got, nil, func(d []byte) { t.Fatalf("accepted unchanged input %x", d) })
+
+			// Retain the history and replay it after the search.
+			fails := func(r Result) bool {
+				return r.Failure != nil && slices.Equal(r.Splits, []int{0, 1})
+			}
+			var history [][]byte
+			got = m.ShrinkWithObserver([]byte{1, 2, 3}, fails, func(d []byte) {
+				history = append(history, d)
+			})
+			if len(history) == 0 || !slices.Equal(got, history[len(history)-1]) {
+				t.Fatalf("history %x, result %x", history, got)
+			}
+			for _, d := range history {
+				if !fails(m.Exec(d)) {
+					t.Fatalf("accepted input %x did not reproduce", d)
+				}
+			}
+		})
+	}
 }
