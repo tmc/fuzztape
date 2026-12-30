@@ -268,10 +268,23 @@ func (m Machine[S]) Exec(data []byte) Result {
 			Message: "fuzztape: Machine.Exec of a Bubble machine must run inside a synctest bubble",
 		}}
 	}
-	var splits []int
-	res := m.executeTape(New(data), &splits, nil, nil, "")
-	res.Splits = splits
-	return res
+	return m.execResult(data, nil, nil)
+}
+
+// execResult keeps the public op offsets separate from the reducer's
+// cuts, which can include spans inside an op or stop at a failure.
+func (m Machine[S]) execResult(data []byte, cuts *[]int, log *choiceLog) Result {
+	tape := New(data)
+	if cuts != nil {
+		tape.splits = new([]int)
+	}
+	var ops []int
+	r := m.executeTape(tape, &ops, nil, log, "")
+	r.Splits = ops
+	if cuts != nil {
+		*cuts = shrinkCuts(slices.Clone(ops), *tape.splits, r.Failure)
+	}
+	return r
 }
 
 // ExecTest runs data as [Machine.Exec] does. If [Machine.Bubble] is set,
@@ -316,9 +329,12 @@ func inBubble() (ok bool) {
 // [Machine.Run] shrinks by, and Shrink runs the same search, so Run and
 // Shrink agree on what they return for a deterministic machine.
 //
-// Shrink makes each attempt once, and keeps it if fails reports true:
-// unlike Run, it does not replay inputs to confirm a failure, and it has
-// no deadline, only a bound on attempts. If data does not satisfy fails,
+// A non-nil fails receives the same result as [Machine.Exec], including
+// its own [Result.Splits] slice of op boundaries. As in Exec, [Record.State]
+// is empty. Shrink may call fails more than once for the same input.
+//
+// Shrink bounds the number of attempts. It has no deadline and does
+// not replay inputs to confirm a failure. If data does not satisfy fails,
 // Shrink returns data. A machine that sets [Machine.Bubble] must be
 // shrunk inside a bubble the caller creates; outside one, Shrink returns
 // data.
@@ -326,20 +342,22 @@ func (m Machine[S]) Shrink(data []byte, fails func(Result) bool) []byte {
 	if m.Bubble && !inBubble() {
 		return data
 	}
-	first := m.exec1(data, nil, nil)
+	var attempt func([]byte, *[]int, *choiceLog) bool
 	if fails == nil {
-		want := first.Failure
+		want := m.exec1(data, nil, nil).Failure
 		if want == nil {
 			return data
 		}
-		fails = func(r Result) bool { return want.sameAs(r.Failure) }
-	}
-	if !fails(first) {
-		return data
-	}
-	attempt := func(d []byte, splits *[]int, log *choiceLog) bool {
-		r := m.exec1(d, splits, log)
-		return fails(r)
+		attempt = func(d []byte, cuts *[]int, log *choiceLog) bool {
+			return want.sameAs(m.exec1(d, cuts, log).Failure)
+		}
+	} else {
+		attempt = func(d []byte, cuts *[]int, log *choiceLog) bool {
+			return fails(m.execResult(d, cuts, log))
+		}
+		if !attempt(data, nil, nil) {
+			return data
+		}
 	}
 	return shrinkInput(data, attempt, func() bool { return false }, nil)
 }
@@ -363,15 +381,18 @@ func (m Machine[S]) execute(data []byte, splits *[]int, h *health, log *choiceLo
 	var spans []int
 	tape.splits = &spans
 	result := m.executeTape(tape, splits, h, log, name)
-	ops := *splits
+	*splits = shrinkCuts(*splits, spans, result.Failure)
+	return result
+}
 
+// shrinkCuts reuses ops for the sorted set of possible deletion points.
+func shrinkCuts(ops, spans []int, f *Failure) []int {
 	// A failure index counts ops, not nested spans. Keep the failing
 	// op intact and let the reducer cut only before it.
-	if f := result.Failure; f != nil {
+	if f != nil {
 		ops = ops[:min(len(ops), max(f.Op+1, 0))]
 		if len(ops) == 0 {
-			*splits = nil
-			return result
+			return nil
 		}
 		i, _ := slices.BinarySearch(spans, ops[len(ops)-1])
 		spans = spans[:i]
@@ -382,8 +403,7 @@ func (m Machine[S]) execute(data []byte, splits *[]int, h *health, log *choiceLo
 		slices.Sort(ops)
 		ops = slices.Compact(ops)
 	}
-	*splits = ops
-	return result
+	return ops
 }
 
 func (m Machine[S]) executeTape(tape *Tape, splits *[]int, h *health, log *choiceLog, name string) Result {

@@ -837,3 +837,104 @@ func TestRejectfOutsideOp(t *testing.T) {
 		})
 	}
 }
+
+func TestShrinkSplits(t *testing.T) {
+	for _, mode := range []string{"choices", "bytes"} {
+		t.Run(mode, func(t *testing.T) {
+			setShrink(t, mode)
+			m := Machine[int]{
+				MaxOps: 1,
+				Init:   func(*T) int { return 0 },
+				Ops:    []Op[int]{{Name: "step", Apply: func(*T, int) {}}},
+			}
+			check := func(t *testing.T) {
+				data := []byte{1, 2, 3}
+				want := m.Exec(data).Splits
+				got := m.Shrink(data, func(r Result) bool { return slices.Equal(r.Splits, want) })
+				if !bytes.Equal(got, []byte{0}) {
+					t.Fatalf("Shrink = %x, want 00 with splits %v", got, want)
+				}
+			}
+			check(t)
+			m.Bubble = true
+			synctest.Test(t, check)
+		})
+	}
+}
+
+func TestShrinkSplitBoundaries(t *testing.T) {
+	for _, mode := range []string{"choices", "bytes"} {
+		t.Run(mode, func(t *testing.T) {
+			setShrink(t, mode)
+			for _, kind := range []string{"nested", "fatal", "error", "init", "overrun", "invalid"} {
+				t.Run(kind, func(t *testing.T) {
+					checkShrinkSplits(t, kind)
+				})
+			}
+		})
+	}
+}
+
+// Compare every predicate call with a fresh Exec on the same input.
+// Scribbling on the public offsets must not change the reducer's cuts.
+func checkShrinkSplits(t *testing.T, kind string) {
+	var input []byte
+	m := Machine[int]{
+		Init: func(ft *T) int {
+			input = slices.Clone(ft.Tape.Remaining())
+			ft.Span("init", func() { ft.Byte() })
+			if kind == "init" || kind == "overrun" {
+				if kind == "overrun" {
+					for range 10 {
+						ft.Byte()
+					}
+				}
+				ft.Fatalf("init")
+			}
+			return 0
+		},
+		Ops: []Op[int]{{Name: "step", Apply: func(ft *T, _ int) {
+			ft.Span("outer", func() {
+				ft.Span("arg", func() {
+					if ft.Byte() == 8 {
+						switch kind {
+						case "fatal":
+							ft.Fatalf("eight")
+						case "error":
+							ft.Errorf("eight")
+						}
+					}
+				})
+			})
+		}}},
+	}
+	data := []byte{9, 0, 7, 0, 8, 0, 6, 0}
+	if kind == "invalid" {
+		m.Ops = nil
+	}
+	var retained [][]int
+	out := m.Shrink(data, func(r Result) bool {
+		want := m.Exec(input).Splits
+		if !slices.Equal(r.Splits, want) {
+			t.Fatalf("input %x: splits %v, Exec gave %v", input, r.Splits, want)
+		}
+		for i := range r.Splits {
+			r.Splits[i] = 1 << 20
+		}
+		retained = append(retained, append(r.Splits, 1<<20))
+		return r.Failure != nil || len(r.Records) >= 2
+	})
+	if len(retained) < 2 {
+		t.Fatal("predicate never saw a shrink attempt")
+	}
+	for _, s := range retained {
+		for _, v := range s {
+			if v != 1<<20 {
+				t.Fatalf("retained splits changed: %v", s)
+			}
+		}
+	}
+	if kind == "fatal" && len(out) >= len(data) {
+		t.Errorf("failed to shrink %x", data)
+	}
+}
