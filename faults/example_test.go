@@ -281,3 +281,42 @@ func TestDocExample(t *testing.T) {
 	defer func() { exampleT = nil }()
 	f()
 }
+
+// After a device fault, all later calls fail until the device is reset.
+func ExamplePoint() {
+	var launch faults.Point
+	launch.Fail(1, errors.New("device fault"), true)
+	for range 3 {
+		fmt.Println(launch.Check())
+	}
+	launch.Disarm()
+	fmt.Println(launch.Check(), launch.Calls())
+	// Output:
+	// <nil>
+	// device fault
+	// device fault
+	// <nil> 4
+}
+
+// FailOp lets the tape choose which call fails and whether a retry succeeds.
+func ExampleFailOp() {
+	type device struct{ launch faults.Point }
+	errOOM := errors.New("out of memory")
+	errLost := errors.New("device lost")
+	m := fuzztape.Machine[*device]{
+		Init: func(*fuzztape.T) *device { return new(device) },
+		Ops: []fuzztape.Op[*device]{
+			faults.FailOp("fail", func(d *device) *faults.Point { return &d.launch }, 3, errOOM, errLost),
+			{Name: "launch", Apply: func(_ *fuzztape.T, d *device) {
+				fmt.Println(d.launch.Check())
+			}},
+		},
+		MaxOps: 4,
+	}
+	// Arm the second error after one successful call, then launch three times.
+	m.Exec([]byte{0, 1, 1, 1, 1, 1, 1})
+	// Output:
+	// <nil>
+	// device lost
+	// device lost
+}

@@ -151,6 +151,7 @@ Each addresses one way a stateful test can pass while testing nothing.
   write errors, a read cut after a chosen number of bytes, dropped and
   partial writes, and sleeps that advance virtual time, on an
   `io.ReadWriter`. Experimental wrappers add network and file faults.
+  A `faults.Point` can fail a chosen call once or keep failing it on retries.
 - [`history`](history) — a `Machine.Exec` history written as NDJSON for
   TLA+ trace validation, with an end marker declaring the event count,
   so a truncated trace is rejected instead of validating as a shorter

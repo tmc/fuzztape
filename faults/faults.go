@@ -12,6 +12,9 @@
 // connection has and a byte stream does not: deadline timeouts and
 // half-closes. An [FS] arms faults on an [io/fs.FS] and the files
 // opened through it.
+//
+// A [Point] can fail a call once or keep failing it until disarmed.
+// [FailOp] lets the tape choose when the fault fires.
 package faults
 
 import (
